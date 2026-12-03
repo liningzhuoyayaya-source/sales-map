@@ -269,6 +269,49 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 
 .sync-row{margin-top:4px;min-height:15px}
 #syncBadge{font-size:11px;color:#9fc0da;letter-spacing:.2px}
+#btnDiag{margin-left:6px;font-size:10.5px;color:#7fb4e0;text-decoration:underline;padding:0}
+
+pre.diag{margin:0;padding:12px 14px;background:#0c1d2c;border:1px solid #1d3a57;border-radius:9px;
+  color:#cfe0ef;font-size:12.5px;line-height:1.9;white-space:pre-wrap;word-break:break-all;
+  font-family:Consolas,Menlo,monospace}
+
+/* ---------------- sign-in screen ---------------- */
+.login-bg{position:fixed;inset:0;z-index:200;display:grid;place-items:center;
+  background:radial-gradient(900px 600px at 50% 0%,#12304a 0%,#070f18 65%)}
+.login-bg.off{display:none}
+.login-card{width:360px;padding:30px 30px 24px;border-radius:16px;
+  background:linear-gradient(180deg,#0d1e2e,#0a1622);border:1px solid #1f3d5c;
+  box-shadow:0 30px 80px rgba(0,0,0,.55)}
+.login-card h2{margin:0 0 4px;font-size:19px;font-weight:700;letter-spacing:.4px}
+.login-card h2 span{color:var(--accent2)}
+.login-sub{margin:0 0 22px;font-size:12.5px;color:var(--ink3)}
+.login-field{display:block;margin-bottom:14px}
+.login-field span{display:block;font-size:12px;color:var(--ink3);margin-bottom:5px}
+.login-field input{width:100%;padding:10px 12px;border-radius:9px;background:#0c1d2c;
+  border:1px solid #1d3a57;color:var(--ink);font-size:14px;transition:.15s}
+.login-field input:focus{outline:none;border-color:var(--accent2);background:#0f2537}
+.login-err{min-height:18px;font-size:12px;color:#ff9c9c;margin-bottom:6px}
+.login-btn{width:100%;padding:11px;border-radius:10px;font-size:14px;font-weight:600;
+  background:linear-gradient(135deg,#1d4f7d,#1a6ea1);border:1px solid #2f7cb8;color:#dff1ff;transition:.15s}
+.login-btn:hover{background:linear-gradient(135deg,#23608f,#1d83bd)}
+.login-note{margin:16px 0 0;font-size:11.5px;color:#4a5f75;text-align:center;line-height:1.7}
+
+/* ---------------- user chip in the sidebar ---------------- */
+.user-row{display:flex;align-items:center;gap:8px;margin-top:7px;font-size:11.5px;color:var(--ink3)}
+.user-row b{color:#bfe0ff;font-weight:600}
+.role-tag{padding:0 7px;border-radius:9px;font-size:10.5px;line-height:16px;
+  border:1px solid #2a5480;background:#12283d;color:#9fd0ff}
+.role-tag.viewer{border-color:#5a4a1f;background:#2a2211;color:#ffd98a}
+#btnSignOut{margin-left:auto;font-size:10.5px;color:#7fb4e0;text-decoration:underline}
+
+/* ---------------- read-only presentation ---------------- */
+body.readonly .mini-btn,
+body.readonly .mini-actions,
+body.readonly .panel-foot,
+body.readonly [data-act] { display:none !important }
+.ro-banner{display:none;align-items:center;gap:8px;padding:7px 16px;background:#2a2211;
+  border-bottom:1px solid #5a4a1f;color:#ffd98a;font-size:12px}
+body.readonly .ro-banner{display:flex}
 .reg-list{display:flex;flex-direction:column;gap:4px;max-height:190px;overflow:auto;margin-top:8px}
 .reg-row{display:flex;align-items:center;gap:7px;font-size:11.5px;color:var(--ink2);padding:3px 2px}
 .reg-row i{width:6px;height:6px;border-radius:50%;flex:none}
@@ -328,7 +371,8 @@ table.tbl td.num{text-align:right;font-variant-numeric:tabular-nums}
     <div class="brand">
       <h1>核心产品 <span>全球销售地图</span></h1>
       <p id="brandSub">点击左侧产品，点亮已销售国家 · <span id="dataTag">未录入数据</span></p>
-      <div class="sync-row"><span id="syncBadge" style="display:none">共享模式</span></div>
+      <div class="user-row" id="userRow"></div>
+      <div class="sync-row"><span id="syncBadge" style="display:none">共享模式</span><button id="btnDiag" style="display:none">诊断</button></div>
     </div>
     <div class="lcol-head" id="lcolHead">13 个核心产品</div>
     <div class="prod-list" id="prodList"></div>
@@ -340,6 +384,7 @@ table.tbl td.num{text-align:right;font-variant-numeric:tabular-nums}
 
   <!-- ============ center ============ -->
   <main class="center">
+    <div class="ro-banner">🔒 当前为普通用户（只读），如需录入或修改数据请联系管理员</div>
     <div class="topbar">
       <button class="hero-back" id="heroBack" style="display:none">← 返回世界地图</button>
       <div class="active-name" id="activeName">
@@ -452,6 +497,63 @@ table.tbl td.num{text-align:right;font-variant-numeric:tabular-nums}
       <button class="tool" data-close>取消</button>
       <button class="tool primary" id="btnApply" disabled>应用数据</button>
     </div>
+  </div>
+</div>
+
+<!-- ============ token dialog ============ -->
+<div class="modal-bg" id="tokenModal">
+  <div class="modal" style="width:min(620px,100%)">
+    <div class="modal-head">
+      <h3>连接共享数据</h3>
+      <button class="x" data-token-close>×</button>
+    </div>
+    <div class="modal-body">
+      <div class="kv" style="margin-bottom:12px">
+        <div class="k">仓库</div><div class="v" id="tokenRepo">—</div>
+      </div>
+      <p style="font-size:12.5px;color:#93a9c0;line-height:1.8;margin:0 0 10px">
+        这个页面需要一次 GitHub 令牌才能读写团队数据。<b>令牌只保存在这台电脑的浏览器里</b>，
+        不会写进网页、也不会公开。
+      </p>
+      <input id="tokenInput" type="password" autocomplete="off" spellcheck="false"
+        placeholder="粘贴 github_pat_ 开头的令牌"
+        style="width:100%;background:#102133;border:1px solid #1b3149;border-radius:8px;
+               color:#e8f1fa;padding:9px 11px;font:inherit;font-size:13px">
+      <div id="tokenErr" style="margin-top:8px;font-size:12px;color:#ff9c7a"></div>
+      <details style="margin-top:12px;font-size:12.5px;color:#93a9c0">
+        <summary style="cursor:pointer;color:#5f7791">还没生成令牌？点开看步骤</summary>
+        <div style="padding:8px 0 0;line-height:1.9">
+          1. GitHub → 头像 → Settings → Developer settings<br>
+          2. Personal access tokens → Fine-grained tokens → Generate new token<br>
+          3. Repository access 选 Only select repositories，勾选本仓库<br>
+          4. Permissions → Contents 设为 <b>Read and write</b><br>
+          5. 生成后复制，粘贴到上面
+        </div>
+      </details>
+    </div>
+    <div class="modal-foot">
+      <button class="tool" data-token-close>取消</button>
+      <button class="tool primary" id="tokenSave">连接</button>
+    </div>
+  </div>
+</div>
+
+<!-- ============ sign-in ============ -->
+<div class="login-bg" id="loginScreen">
+  <div class="login-card">
+    <h2>核心产品 <span>全球销售地图</span></h2>
+    <p class="login-sub">请登录后查看数据</p>
+    <label class="login-field">
+      <span>账号</span>
+      <input id="loginAccount" type="text" autocomplete="username" placeholder="请输入账号">
+    </label>
+    <label class="login-field">
+      <span>密码</span>
+      <input id="loginPassword" type="password" autocomplete="current-password" placeholder="请输入密码">
+    </label>
+    <div class="login-err" id="loginError"></div>
+    <button class="login-btn" id="loginBtn">登 录</button>
+    <p class="login-note">管理员可录入与修改数据 · 普通用户仅可查看</p>
   </div>
 </div>
 
@@ -834,6 +936,10 @@ function loadState(){
 }
 /** Write the local cache (always) and the shared file (when configured). */
 function saveState(){
+  if(!canWrite()){
+    toast('普通用户只能查看，无法保存修改');
+    return;
+  }
   localStore('save');
   if(SHARED.ready) syncShared();
 }
@@ -868,7 +974,10 @@ function setSyncBadge(kind){
   if(!el2) return;
   if(!SHARED.ready){ el2.style.display = 'none'; return; }
   el2.style.display = '';
+  const db = document.getElementById('btnDiag');
+  if(db) db.style.display = '';
   const map = {
+    need: ['点击输入令牌以连接共享数据', '#ffd98a'],
     saving: ['同步中…', '#ffd98a'],
     ok: ['已同步 · ' + new Date(SHARED.lastSync).toLocaleTimeString('zh-CN'), '#5df0ab'],
     error: ['同步失败', '#ff9c7a'],
@@ -882,22 +991,22 @@ function setSyncBadge(kind){
 /* ==================================================================
    3c. shared backend (GitHub Pages + a JSON file in the repo)
    ------------------------------------------------------------------
-   When shared.json sits next to the page with a GitHub token + repo,
-   everyone who opens the page reads and writes the same data file:
-     read   GET  https://api.github.com/repos/{owner}/{repo}/contents/{path}
-     write  PUT  https://api.github.com/repos/{owner}/{repo}/contents/{path}
-   Without that file the page stays local (localStorage), so the same
-   build keeps working as a standalone file.
+   The page is hosted on GitHub Pages; the data lives in data.json in the
+   same repo, so everyone opening the URL reads and writes one file.
+   The access token is entered once per browser and kept in localStorage —
+   it is never written into a file, so it cannot leak through the site.
    ================================================================== */
 const SHARED = {
-  ready: false,          // shared.json was found and is usable
-  token: '',             // fine-grained PAT with Contents: Read/Write
+  ready: false,          // repo + token known, syncing is possible
+  token: '',             // fine-grained PAT (Contents: Read and write)
   owner: '', repo: '', path: 'data.json', branch: '',
-  sha: null,             // current file blob sha (needed for updates)
+  sha: null,             // current blob sha (needed for updates)
   lastSync: 0,
   error: '',
-  user: '',              // display name shown next to the cloud icon
+  user: '',              // display name shown in the sync record
 };
+
+const TOKEN_KEY = 'core-sales-map-token-v1';
 
 function apiUrl(){
   return 'https://api.github.com/repos/' + SHARED.owner + '/' + SHARED.repo +
@@ -910,24 +1019,102 @@ function authHeaders(){
   };
 }
 
-/** Load shared.json (optional). Called once at boot, before loadState. */
+/** Strip whitespace/newlines users often paste along with a token. */
+function cleanToken(t){
+  return String(t || '').replace(/[\s\u200b-\u200d\ufeff]/g, '');
+}
+
+/**
+ * Work out where the repo lives.
+ * Order: shared.json (repo only, no token) -> the page's own URL (user.github.io/repo).
+ */
 async function initShared(){
   try{
     const r = await fetch('shared.json?ts=' + Date.now(), { cache: 'no-store' });
-    if(!r.ok) return false;
-    const cfg = await r.json();
-    if(!cfg || !cfg.token || !cfg.owner || !cfg.repo) return false;
-    SHARED.token = cfg.token;
-    SHARED.owner = cfg.owner;
-    SHARED.repo = cfg.repo;
-    SHARED.path = cfg.path || 'data.json';
-    SHARED.branch = cfg.branch || '';
-    SHARED.user = cfg.user || '';
-    SHARED.ready = true;
-    return true;
-  }catch(e){
+    if(r.ok){
+      const cfg = await r.json();
+      if(cfg && cfg.owner && cfg.repo){
+        SHARED.owner = cfg.owner;
+        SHARED.repo = cfg.repo;
+        SHARED.path = cfg.path || 'data.json';
+        SHARED.branch = cfg.branch || '';
+        SHARED.user = cfg.user || '';
+        // a token inside the file is still accepted, but the browser copy wins
+        if(cfg.token) SHARED.token = cleanToken(cfg.token);
+      }
+    }
+  }catch(e){ /* no shared.json: fall back to the URL below */ }
+
+  // derive owner/repo from https://<user>.github.io/<repo>/
+  if(!SHARED.owner || !SHARED.repo){
+    const m = location.hostname.match(/^([^.]+)\.github\.io$/i);
+    const path = (location.pathname || '/').split('/').filter(Boolean);
+    if(m && path.length){
+      SHARED.owner = m[1];
+      SHARED.repo = path[0];
+    }
+  }
+
+  // the token is per browser, never from the site
+  try{
+    const saved = localStorage.getItem(TOKEN_KEY);
+    if(saved) SHARED.token = cleanToken(saved);
+  }catch(e){}
+
+  SHARED.ready = !!(SHARED.owner && SHARED.repo && SHARED.token);
+  return SHARED.ready;
+}
+
+/** True when owner/repo are known but no token has been entered yet. */
+function needsToken(){
+  return !!(SHARED.owner && SHARED.repo) && !SHARED.token;
+}
+
+/** Save the token from the dialog and start syncing. */
+async function setToken(raw){
+  const t = cleanToken(raw);
+  if(!t){
+    toast('请粘贴 GitHub 令牌');
     return false;
   }
+  SHARED.token = t;
+  try{ localStorage.setItem(TOKEN_KEY, t); }catch(e){}
+  SHARED.ready = !!(SHARED.owner && SHARED.repo && SHARED.token);
+  const ok = await pullShared();
+  setSyncBadge(ok ? 'ok' : 'error');
+  render();
+  closeTokenDialog();
+  toast(ok ? '已连接共享数据' : ('连接失败：' + (SHARED.error || '未知错误')));
+  return ok;
+}
+
+/** Forget the token on this machine. */
+function clearToken(){
+  SHARED.token = '';
+  SHARED.ready = false;
+  try{ localStorage.removeItem(TOKEN_KEY); }catch(e){}
+  setSyncBadge('idle');
+}
+
+/* ---------- token dialog ---------- */
+function openTokenDialog(){
+  const bg = document.getElementById('tokenModal');
+  if(!bg) return;
+  const where = SHARED.owner && SHARED.repo
+    ? SHARED.owner + '/' + SHARED.repo
+    : '（未识别仓库，请检查是否从 GitHub Pages 网址打开）';
+  const info = document.getElementById('tokenRepo');
+  if(info) info.textContent = where;
+  const err = document.getElementById('tokenErr');
+  if(err) err.textContent = SHARED.error ? ('上次错误：' + SHARED.error) : '';
+  const inp = document.getElementById('tokenInput');
+  if(inp) inp.value = '';
+  bg.classList.add('on');
+  if(inp && inp.focus) setTimeout(() => inp.focus(), 30);
+}
+function closeTokenDialog(){
+  const bg = document.getElementById('tokenModal');
+  if(bg) bg.classList.remove('on');
 }
 
 /** Read the shared data file. Returns true when it replaced local data. */
@@ -937,7 +1124,10 @@ async function pullShared(){
     const q = SHARED.branch ? ('?ref=' + encodeURIComponent(SHARED.branch)) : '';
     const r = await fetch(apiUrl() + q, { headers: authHeaders(), cache: 'no-store' });
     if(r.status === 404){ SHARED.sha = null; return false; }
-    if(!r.ok) throw new Error('HTTP ' + r.status);
+    if(!r.ok){
+      if(r.status === 401) SHARED.token = '';
+      throw new Error('HTTP ' + r.status);
+    }
     const j = await r.json();
     SHARED.sha = j.sha;
     const txt = atob((j.content || '').replace(/\n/g, ''));
@@ -986,6 +1176,7 @@ async function pushShared(){
     });
     if(!r.ok){
       const t = await r.text();
+      if(r.status === 401) SHARED.token = '';
       throw new Error('HTTP ' + r.status + ' ' + t.slice(0, 120));
     }
     const j = await r.json();
@@ -998,6 +1189,166 @@ async function pushShared(){
     return false;
   }
 }
+
+/* ---------- connection diagnostics (never prints the whole token) ---------- */
+
+/** Compact, safe report about what the page actually loaded. */
+async function diagnoseShared(){
+  const out = [];
+  out.push('配置文件：' + (SHARED.ready ? '已加载' : '未找到 shared.json'));
+  if(!SHARED.ready) return out.join('\n');
+
+  const t = SHARED.token || '';
+  const looksOk = /^github_pat_[A-Za-z0-9_]+$/.test(t);
+  out.push('令牌：长度 ' + t.length + '，首 ' + t.slice(0, 14) + '…，尾 …' + t.slice(-4));
+  out.push('令牌字符集：' + (looksOk ? '正常' : '异常（含空格/换行/中文等）'));
+  out.push('仓库：' + SHARED.owner + '/' + SHARED.repo + ' → ' + SHARED.path);
+
+  // who am I according to GitHub?  (401 here means the token is rejected outright)
+  try{
+    const r = await fetch('https://api.github.com/user', { headers: authHeaders() });
+    if(r.ok){
+      const u = await r.json();
+      out.push('令牌身份：' + (u.login || '未知') + '（GitHub 认可这个令牌）');
+    }else{
+      out.push('令牌身份：被拒绝，HTTP ' + r.status);
+    }
+  }catch(e){
+    out.push('令牌身份：网络请求失败 ' + (e.message || e));
+  }
+
+  // can we read the data file?
+  try{
+    const q = SHARED.branch ? ('?ref=' + encodeURIComponent(SHARED.branch)) : '';
+    const r = await fetch(apiUrl() + q, { headers: authHeaders(), cache: 'no-store' });
+    out.push('读取数据文件：HTTP ' + r.status + (r.status === 404 ? '（文件还不存在，正常）' : ''));
+    if(r.ok){
+      const j = await r.json();
+      SHARED.sha = j.sha;
+      out.push('文件版本：' + j.sha.slice(0, 8));
+    }
+  }catch(e){
+    out.push('读取数据文件：失败 ' + (e.message || e));
+  }
+  return out.join('\n');
+}
+
+/* ==================================================================
+   3d. sign-in + role-based access
+   ------------------------------------------------------------------
+   管理员 (admin)  : 可读可写，能录入、修改、删除
+   普通用户 (viewer): 只读，所有写操作入口都隐藏
+   账号保存在本机 localStorage，刷新不用重新登录。
+   注意：这是页面级的前端校验，用于分配权限、避免误操作；
+   它不能替代服务端鉴权（数据文件仍然是公开可读的）。
+   ================================================================== */
+const AUTH_KEY = 'core-sales-map-auth-v1';
+
+const USERS = [
+  { account: 'A123456', password: '123456', role: 'admin',  label: '管理员' },
+  { account: 'A666666', password: '666666', role: 'viewer', label: '普通用户' },
+];
+
+let session = null;            // { account, role, label, at }
+
+function loadSession(){
+  try{
+    const raw = localStorage.getItem(AUTH_KEY);
+    if(!raw) return null;
+    const o = JSON.parse(raw);
+    if(!o || !o.account) return null;
+    // re-validate against the user table so a stale/tampered value cannot grant admin
+    const u = USERS.find(x => x.account === o.account);
+    if(!u) return null;
+    return { account: u.account, role: u.role, label: u.label, at: o.at || Date.now() };
+  }catch(e){ return null; }
+}
+function saveSession(s){
+  try{
+    if(s) localStorage.setItem(AUTH_KEY, JSON.stringify({ account: s.account, at: s.at }));
+    else localStorage.removeItem(AUTH_KEY);
+  }catch(e){}
+}
+function signIn(account, password){
+  const a = String(account || '').trim();
+  const p = String(password || '');
+  const u = USERS.find(x => x.account === a);
+  if(!u || u.password !== p){
+    return { ok: false, error: !u ? '账号不存在' : '密码错误' };
+  }
+  session = { account: u.account, role: u.role, label: u.label, at: Date.now() };
+  saveSession(session);
+  return { ok: true, role: u.role };
+}
+function signOut(){
+  session = null;
+  saveSession(null);
+  showLogin();
+}
+/** 是否可以写入数据。 */
+function canWrite(){ return !!session && session.role === 'admin'; }
+function isAdmin(){ return canWrite(); }
+
+/* ==================================================================
+   3e. sign-in wiring
+   ================================================================== */
+function showLogin(){
+  const box = document.getElementById('loginScreen');
+  if(box) box.classList.remove('off');
+  const acc = document.getElementById('loginAccount');
+  const pwd = document.getElementById('loginPassword');
+  const err = document.getElementById('loginError');
+  if(err) err.textContent = '';
+  if(pwd) pwd.value = '';
+  if(acc) setTimeout(() => acc.focus(), 30);
+}
+function hideLogin(){
+  const box = document.getElementById('loginScreen');
+  if(box) box.classList.add('off');
+}
+function doLogin(){
+  const acc = (document.getElementById('loginAccount') || {}).value || '';
+  const pwd = (document.getElementById('loginPassword') || {}).value || '';
+  const err = document.getElementById('loginError');
+  const r = signIn(acc, pwd);
+  if(!r.ok){
+    if(err) err.textContent = r.error;
+    return;
+  }
+  hideLogin();
+  applyRole();
+  render();
+  toast('已登录：' + (session ? session.label : ''));
+}
+function applyRole(){
+  const ro = !canWrite();
+  document.body.classList.toggle('readonly', ro);
+  updateUserRow();
+}
+function updateUserRow(){
+  const host = document.getElementById('userRow');
+  if(!host) return;
+  if(!session){ host.innerHTML = ''; return; }
+  const ro = session.role !== 'admin';
+  host.innerHTML =
+    '<b>' + session.account + '</b>' +
+    '<span class="role-tag' + (ro ? ' viewer' : '') + '">' + session.label + '</span>' +
+    '<button id="btnSignOut">退出</button>';
+  const b = document.getElementById('btnSignOut');
+  if(b) b.onclick = signOut;
+}
+
+document.addEventListener('DOMContentLoaded', () => {});
+document.addEventListener('click', e => {
+  const t = e.target.closest && e.target.closest('#loginBtn');
+  if(t) doLogin();
+});
+document.addEventListener('keydown', e => {
+  if(e.key === 'Enter'){
+    const box = document.getElementById('loginScreen');
+    if(box && !box.classList.contains('off')) doLogin();
+  }
+});
 
 /* ---------- selectors (pure: exercised by the test suite) ---------- */
 function hasData(){ return Object.keys(state.sales).length > 0; }
@@ -2522,6 +2873,21 @@ document.addEventListener('click', e => {
 });
 
 /** Bottom-of-ranking entry: review / edit every uploaded record. */
+document.addEventListener('click', async e => {
+  const dg = e.target.closest && e.target.closest('#btnDiag');
+  if(!dg) return;
+  dg.textContent = '检查中…';
+  const report = await diagnoseShared();
+  dg.textContent = '诊断';
+  document.getElementById('modalTitle').textContent = '共享连接诊断';
+  document.getElementById('parseReport').innerHTML =
+    '<pre class="diag">' + report.replace(/[<>&]/g, c => ({'<':'&lt;','>':'&gt;','&':'&amp;'}[c])) + '</pre>';
+  pending = { kind: 'diag' };
+  document.getElementById('btnApply').disabled = true;
+  document.getElementById('footHint').textContent = '把这段内容截图发给我即可（不含完整令牌）';
+  modal.classList.add('on');
+});
+
 document.addEventListener('click', e => {
   const t = e.target.closest && e.target.closest('#btnAllData');
   if(t) openAllData();
@@ -3027,10 +3393,33 @@ document.querySelectorAll('.chip[data-mode]').forEach(b => {
   });
 });
 
+/* ---------- token dialog wiring ---------- */
+document.addEventListener('click', e => {
+  const t = e.target.closest && e.target.closest('[data-token-close]');
+  if(t) closeTokenDialog();
+});
+document.addEventListener('click', e => {
+  const badge = e.target.closest && e.target.closest('#syncBadge');
+  if(badge && (needsToken() || !SHARED.token)) openTokenDialog();
+});
+document.addEventListener('click', e => {
+  const save = e.target.closest && e.target.closest('#tokenSave');
+  if(!save) return;
+  const inp = document.getElementById('tokenInput');
+  setToken(inp ? inp.value : '');
+});
+document.addEventListener('keydown', e => {
+  if(e.key === 'Enter'){
+    const inp = document.getElementById('tokenInput');
+    if(inp && document.activeElement === inp) setToken(inp.value);
+  }
+});
+
 /* ==================================================================
    11. boot
    ================================================================== */
 async function boot(){
+  session = loadSession();
   buildGrid();
   buildMap();
   await initShared();
@@ -3052,9 +3441,13 @@ async function boot(){
     const ok = await pullShared();
     setSyncBadge(ok ? 'ok' : (SHARED.error ? 'error' : 'idle'));
     if(ok) render();
+  }else if(needsToken()){
+    setSyncBadge('need');       // click the badge to enter the token
   }else{
     setSyncBadge('idle');
   }
+  applyRole();
+  if(!session) showLogin();
 }
 boot();
 
@@ -3066,7 +3459,10 @@ window.__SALES_MAP__ = {
   isTarget, targetRegions, TARGET_REGIONS,
   allUploadedRows, openAllData, saveAllData, deleteAllDataRow,
   downloadTemplate, templateSchema, templateUpdateRows, currentTemplateKind,
-  SHARED, initShared, pullShared, pushShared, applyRemote, syncShared,
+  SHARED, initShared, pullShared, pushShared, applyRemote, syncShared, diagnoseShared,
+  setToken, clearToken, needsToken, openTokenDialog, closeTokenDialog, cleanToken, TOKEN_KEY,
+  USERS, signIn, signOut, canWrite, isAdmin, loadSession, doLogin, applyRole,
+  getSession: () => session,
   regStatus, regOf, regionOf, isRegistered, rowKey, splitKey,
   enterCountry, exitCountry, render, filterToCountry, migrateOld,
   setSales(s){ state.sales = s; render(); },
