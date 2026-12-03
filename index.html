@@ -2752,7 +2752,8 @@ function showLogin(){
   const err = document.getElementById('loginError');
   if(err) err.textContent = '';
   if(pwd) pwd.value = '';
-  if(acc) setTimeout(() => acc.focus(), 30);
+  wireLogin();
+  if(acc) setTimeout(() => { try{ acc.focus(); }catch(e){} }, 30);
 }
 function hideLogin(){
   const box = document.getElementById('loginScreen');
@@ -2762,17 +2763,24 @@ function doLogin(){
   const acc = (document.getElementById('loginAccount') || {}).value || '';
   const pwd = (document.getElementById('loginPassword') || {}).value || '';
   const err = document.getElementById('loginError');
+  if(err) err.textContent = '';
+  if(!String(acc).trim() || !String(pwd)){
+    if(err) err.textContent = '请输入账号和密码';
+    return;
+  }
   const r = signIn(acc, pwd);
   if(!r.ok){
     if(err) err.textContent = r.error;
     return;
   }
+  // 先完成界面切换，再去碰网络：任何网络问题都不能让"登录没反应"
   hideLogin();
   applyRole();
   render();
-  // 登录后立刻拉一次共享数据，不用等自动轮询
+  toast('已登录：' + (session ? session.label : ''));
+  // 后台刷新共享数据（带超时，失败也不影响已完成的登录）
   if(SHARED.readyRead){
-    pullShared().then(ok => {
+    pullShared(8000).then(ok => {
       setSyncBadge(ok ? (SHARED.token ? 'ok' : 'ro') : (SHARED.error ? 'error' : 'idle'));
       if(ok && typeof toast === 'function') toast('已同步最新数据');
       render();
@@ -2783,7 +2791,6 @@ function doLogin(){
       }
     });
   }
-  toast('已登录：' + (session ? session.label : ''));
 }
 function applyRole(){
   const ro = !canWrite();
@@ -2803,7 +2810,36 @@ function updateUserRow(){
   if(b) b.onclick = signOut;
 }
 
-document.addEventListener('DOMContentLoaded', () => {});
+/* ---------- direct wiring (works even if event delegation is broken) ---------- */
+function wireLogin(){
+  const btn = document.getElementById('loginBtn');
+  if(btn){
+    btn.onclick = doLogin;                 // direct handler: no delegation needed
+    btn.disabled = false;                  // never leave it stuck disabled
+  }
+  let card = null;
+  try{ card = document.querySelector && document.querySelector('.login-card'); }catch(e){}
+  if(card && card.addEventListener){
+    card.addEventListener('keydown', e => {
+      if(e.key === 'Enter') doLogin();
+    });
+  }
+  // pressing Enter inside either field also submits
+  ['loginAccount', 'loginPassword'].forEach(id => {
+    const f = document.getElementById(id);
+    if(f && f.addEventListener) f.addEventListener('keydown', e => { if(e.key === 'Enter') doLogin(); });
+  });
+}
+
+/** Idempotent: safe to call from several places. */
+function showLoginSafe(){
+  const box = document.getElementById('loginScreen');
+  if(box) box.classList.remove('off');
+  wireLogin();
+}
+
+wireLogin();
+document.addEventListener('DOMContentLoaded', wireLogin);
 document.addEventListener('click', e => {
   const t = e.target.closest && e.target.closest('#loginBtn');
   if(t) doLogin();
@@ -2967,41 +3003,61 @@ function rawDataUrl(){
  * visitor — admin, viewer, or someone who never logged in — sees the same
  * data.  The API path is only a fallback for very fresh commits that the
  * raw CDN has not caught up with.
+ *
+ * Never rejects and gives up after `timeoutMs`, so a slow or blocked
+ * network can never freeze the page before the login screen appears.
  */
-async function pullShared(){
+async function pullShared(timeoutMs){
   if(!SHARED.readyRead) return false;
+  const limit = timeoutMs || 8000;
+  let timer = null;
+  const timeout = new Promise(res => {
+    timer = setTimeout(() => res('__timeout__'), limit);
+  });
   try{
-    let text = null;
-    const raw = await fetch(rawDataUrl() + '?ts=' + Date.now(), { cache: 'no-store' });
-    if(raw.ok){
-      text = await raw.text();
-    }else if(raw.status !== 404){
-      throw new Error('HTTP ' + raw.status);
+    const result = await Promise.race([readShared(), timeout]);
+    if(result === '__timeout__'){
+      SHARED.error = '读取超时（' + limit + 'ms）';
+      return false;
     }
-    if(text === null && SHARED.token){
-      // fallback: authenticated API read (also refreshes the sha we need to write)
-      const q = SHARED.branch ? ('?ref=' + encodeURIComponent(SHARED.branch)) : '';
-      const r = await fetch(apiUrl() + q, { headers: authHeaders(), cache: 'no-store' });
-      if(r.status === 404){ SHARED.sha = null; return false; }
-      if(r.status === 401 || r.status === 403){ SHARED.token = ''; SHARED.ready = false; }
-      if(!r.ok) throw new Error('HTTP ' + r.status);
-      const j = await r.json();
-      SHARED.sha = j.sha;
-      const b64 = (j.content || '').replace(/\n/g, '');
-      const bin = atob(b64);
-      const bytes = new Uint8Array(bin.length);
-      for(let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-      text = new TextDecoder('utf-8').decode(bytes);
-    }
-    if(text === null) return false;
-    applyRemote(JSON.parse(text));
-    SHARED.lastSync = Date.now();
-    SHARED.error = '';
-    return true;
+    return result;
   }catch(e){
     SHARED.error = String(e.message || e);
     return false;
+  }finally{
+    if(timer) clearTimeout(timer);
   }
+}
+
+/** The actual fetch+parse, factored out so pullShared() can time it out. */
+async function readShared(){
+  let text = null;
+  const raw = await fetch(rawDataUrl() + '?ts=' + Date.now(), { cache: 'no-store' });
+  if(raw.ok){
+    text = await raw.text();
+  }else if(raw.status !== 404){
+    throw new Error('HTTP ' + raw.status);
+  }
+  if(text === null && SHARED.token){
+    // fallback: authenticated API read (also refreshes the sha we need to write)
+    const q = SHARED.branch ? ('?ref=' + encodeURIComponent(SHARED.branch)) : '';
+    const r = await fetch(apiUrl() + q, { headers: authHeaders(), cache: 'no-store' });
+    if(r.status === 404){ SHARED.sha = null; return false; }
+    if(r.status === 401 || r.status === 403){ SHARED.token = ''; SHARED.ready = false; }
+    if(!r.ok) throw new Error('HTTP ' + r.status);
+    const j = await r.json();
+    SHARED.sha = j.sha;
+    const b64 = (j.content || '').replace(/\n/g, '');
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for(let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    text = new TextDecoder('utf-8').decode(bytes);
+  }
+  if(text === null) return false;
+  applyRemote(JSON.parse(text));
+  SHARED.lastSync = Date.now();
+  SHARED.error = '';
+  return true;
 }
 
 /** Overwrite local state with a remote snapshot. */
@@ -3478,8 +3534,10 @@ async function boot(){
   session = loadSession();
   buildGrid();
   buildMap();
-  await initShared();
-  // shared mode reads the team file first; the local cache is the fallback
+
+  // ---- the login screen must appear no matter what the network does ----
+  // (a slow / blocked request to the data file must never leave the user
+  //  staring at a page where the 登录 button does nothing)
   const restored = loadState();
   if(!restored && SEED && Object.keys(SEED).length){
     if(SEED.sales || SEED.regs){
@@ -3492,26 +3550,34 @@ async function boot(){
   }
   document.querySelectorAll('.chip[data-mode]').forEach(x =>
     x.classList.toggle('on', x.getAttribute('data-mode') === state.mode));
-  render();
-  // everyone pulls the shared data — reading needs no token at all
-  if(SHARED.readyRead){
-    const ok = await pullShared();
-    if(ok){
-      setSyncBadge(SHARED.token ? 'ok' : 'ro');
-      render();
-    }else if(!SHARED.token && canWrite()){
-      setSyncBadge(SHARED.error ? 'error' : 'need');   // admin without a token: prompt for one
-    }else{
-      setSyncBadge(SHARED.error ? 'error' : 'idle');
-    }
-  }else{
-    setSyncBadge('idle');
-  }
   applyRole();
-  if(!session) showLogin();
+  render();
+  if(!session) showLogin();       // ← first paint, independent of the network
+
+  // ---- then wire the shared backend, without blocking the UI above ----
+  const ready = initShared().catch(() => false);
+
+  await ready;
   // an admin who has not entered a token on this machine gets the prompt once
   if(!SHARED.token && canWrite()){
-    setTimeout(() => { if(!SHARED.token && canWrite()) openTokenDialog(); }, 500);
+    setSyncBadge('need');
+    setTimeout(() => { if(!SHARED.token && canWrite()) openTokenDialog(); }, 400);
+  }
+
+  // pull the team data in the background (bounded by a timeout)
+  if(SHARED.readyRead){
+    pullShared(8000).then(ok => {
+      if(ok){
+        setSyncBadge(SHARED.token ? 'ok' : 'ro');
+      }else if(!SHARED.token && canWrite()){
+        setSyncBadge('need');
+      }else{
+        setSyncBadge(SHARED.error ? 'error' : 'idle');
+      }
+      render();
+    });
+  }else{
+    setSyncBadge('idle');
   }
   startAutoSync();
 }
