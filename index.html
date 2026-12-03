@@ -512,8 +512,9 @@ table.tbl td.num{text-align:right;font-variant-numeric:tabular-nums}
         <div class="k">仓库</div><div class="v" id="tokenRepo">—</div>
       </div>
       <p style="font-size:12.5px;color:#93a9c0;line-height:1.8;margin:0 0 10px">
-        这个页面需要一次 GitHub 令牌才能读写团队数据。<b>令牌只保存在这台电脑的浏览器里</b>，
-        不会写进网页、也不会公开。
+        <b>查看数据不需要令牌</b>，所有人打开网页都能看到同一份数据。<br>
+        只有<b>修改数据</b>需要一次 GitHub 令牌：在这台电脑输入一次即可，以后自动同步。<br>
+        令牌只保存在这台电脑的浏览器里，不会写进网页、也不会公开。
       </p>
       <input id="tokenInput" type="password" autocomplete="off" spellcheck="false"
         placeholder="粘贴 github_pat_ 开头的令牌"
@@ -532,7 +533,7 @@ table.tbl td.num{text-align:right;font-variant-numeric:tabular-nums}
       </details>
     </div>
     <div class="modal-foot">
-      <button class="tool" data-token-close>取消</button>
+      <button class="tool" data-token-close>稍后</button>
       <button class="tool primary" id="tokenSave">连接</button>
     </div>
   </div>
@@ -707,10 +708,11 @@ const ISO3 = {
   VNM:'VN',ESH:'EH',WLF:'WF',YEM:'YE',ZMB:'ZM',ZWE:'ZW',SGS:'GS',ATF:'TF',HMD:'HM',
   IMM:'IM',XK:'XK',TCA:'TC',ANT:'CW',
 };
-const NON_COUNTRY = new Set(['未标注','其他','援外项目','待定','未知','合计','小计','总计']);
-// 综合区 aliases: a sales bucket with no map position
-const SYNTH_ALIASES = ['综合区', '综合销售区', '国际综合区', '综合'];
-const SYNTH_ISO = 'ZZ';
+const NON_COUNTRY = new Set(['未标注','其他','援外项目','综合销售区','国际综合区','待定','未知','合计','小计','总计']);
+
+/** Names that mean the synthetic 「综合区」 bucket, checked before the blocklist. */
+const SYNTH_NAMES = new Set(['综合区','综合销售区','国际综合区','综合','其他综合','综合业务区',
+                             'consolidated','others','other']);
 
 function normKey(s){
   return String(s == null ? '' : s).trim().toLowerCase()
@@ -732,9 +734,9 @@ function resolveCountry(raw){
   if(raw == null) return null;
   let s = String(raw).trim();
   if(!s) return null;
+  // 综合区 is a real (synthetic) bucket even though it is in the blocklist below
+  if(SYNTH_NAMES.has(normKey(s)) || SYNTH_NAMES.has(s)) return 'ZZ';
   if(NON_COUNTRY.has(s)) return null;
-  // 综合区 has no map position but is a real sales bucket
-  if(SYNTH_ALIASES.indexOf(s) >= 0) return SYNTH_ISO;
   const up = s.toUpperCase();
   // textual aliases before code semantics, so "UK" / "UAE" / "USA" resolve right
   if(NORM_EN[normKey(s)]) return NORM_EN[normKey(s)];
@@ -827,6 +829,7 @@ function resolveProduct(raw){
   }
   return null;
 }
+
 
 /* ==================================================================
    3. state + storage   (country-centric)
@@ -934,15 +937,7 @@ function loadState(){
   }catch(e){ console.warn('localStorage load failed', e); }
   return false;
 }
-/** Write the local cache (always) and the shared file (when configured). */
-function saveState(){
-  if(!canWrite()){
-    toast('普通用户只能查看，无法保存修改');
-    return;
-  }
-  localStore('save');
-  if(SHARED.ready) syncShared();
-}
+/** localStorage-only write (used by applyRemote, which already has the data). */
 function localStore(op){
   try{
     if(op === 'save'){
@@ -954,6 +949,22 @@ function localStore(op){
     }
   }catch(e){ console.warn('localStorage save failed', e); }
 }
+/** Write the local cache (always) and the shared file (when a token exists). */
+function saveState(){
+  if(!canWrite()){
+    toast('普通用户只能查看，无法保存修改');
+    return;
+  }
+  localStore('save');
+  if(SHARED.ready){
+    syncShared();
+  }else if(!SHARED.token && SHARED.readyRead){
+    // 管理员还没在这台电脑输入令牌：本地已保存，提示去输入
+    setSyncBadge('need');
+    toast('已保存到本机。要同步给其他人，请点左上角提示输入一次令牌');
+  }
+}
+
 let syncing = false, syncTimer = null;
 /** Debounced upload, so rapid edits produce one commit. */
 function syncShared(){
@@ -968,407 +979,31 @@ function syncShared(){
     if(!ok){ toast('保存到共享数据失败：' + SHARED.error); }
   }, 700);
 }
+
 /** Small status chip in the left column. */
 function setSyncBadge(kind){
   const el2 = document.getElementById('syncBadge');
   if(!el2) return;
-  // viewers have no token (SHARED.ready stays false) but still need to see sync state
-  const visible = SHARED.ready || kind === 'need' || kind === 'ok' || kind === 'saving';
+  // viewers never have a token but still should see that data is shared
+  const visible = SHARED.readyRead || kind === 'need' || kind === 'ok' ||
+                  kind === 'saving' || kind === 'error';
   if(!visible){ el2.style.display = 'none'; return; }
   el2.style.display = '';
   const db = document.getElementById('btnDiag');
   if(db) db.style.display = '';
   const map = {
-    need: ['点击输入令牌以连接共享数据', '#ffd98a'],
+    need: ['管理员：点击此处输入令牌 →', '#ffd98a'],
     saving: ['同步中…', '#ffd98a'],
     ok: ['已同步 · ' + new Date(SHARED.lastSync).toLocaleTimeString('zh-CN'), '#5df0ab'],
     error: ['同步失败', '#ff9c7a'],
+    ro: ['共享数据 · 只读', '#9fc0da'],
     idle: ['共享模式', '#9fc0da'],
   };
   const [text, colour] = map[kind] || map.idle;
   el2.textContent = text;
   el2.style.color = colour;
+  el2.style.cursor = (kind === 'need' || kind === 'error') ? 'pointer' : 'default';
 }
-
-/* ==================================================================
-   3c. shared backend (GitHub Pages + a JSON file in the repo)
-   ------------------------------------------------------------------
-   The page is hosted on GitHub Pages; the data lives in data.json in the
-   same repo, so everyone opening the URL reads and writes one file.
-   The access token is entered once per browser and kept in localStorage —
-   it is never written into a file, so it cannot leak through the site.
-   ================================================================== */
-const SHARED = {
-  ready: false,          // repo + token known, syncing is possible
-  token: '',             // fine-grained PAT (Contents: Read and write)
-  owner: '', repo: '', path: 'data.json', branch: '',
-  sha: null,             // current blob sha (needed for updates)
-  lastSync: 0,
-  error: '',
-  user: '',              // display name shown in the sync record
-};
-
-const TOKEN_KEY = 'core-sales-map-token-v1';
-
-function apiUrl(){
-  return 'https://api.github.com/repos/' + SHARED.owner + '/' + SHARED.repo +
-         '/contents/' + SHARED.path;
-}
-function authHeaders(){
-  return {
-    'Authorization': 'Bearer ' + SHARED.token,
-    'Accept': 'application/vnd.github+json',
-  };
-}
-
-/** Strip whitespace/newlines users often paste along with a token. */
-function cleanToken(t){
-  return String(t || '').replace(/[\s\u200b-\u200d\ufeff]/g, '');
-}
-
-/**
- * Work out where the repo lives.
- * Order: shared.json (repo only, no token) -> the page's own URL (user.github.io/repo).
- */
-async function initShared(){
-  try{
-    const r = await fetch('shared.json?ts=' + Date.now(), { cache: 'no-store' });
-    if(r.ok){
-      const cfg = await r.json();
-      if(cfg && cfg.owner && cfg.repo){
-        SHARED.owner = cfg.owner;
-        SHARED.repo = cfg.repo;
-        SHARED.path = cfg.path || 'data.json';
-        SHARED.branch = cfg.branch || '';
-        SHARED.user = cfg.user || '';
-        // a token inside the file is still accepted, but the browser copy wins
-        if(cfg.token) SHARED.token = cleanToken(cfg.token);
-      }
-    }
-  }catch(e){ /* no shared.json: fall back to the URL below */ }
-
-  // derive owner/repo from https://<user>.github.io/<repo>/
-  if(!SHARED.owner || !SHARED.repo){
-    const m = location.hostname.match(/^([^.]+)\.github\.io$/i);
-    const path = (location.pathname || '/').split('/').filter(Boolean);
-    if(m && path.length){
-      SHARED.owner = m[1];
-      SHARED.repo = path[0];
-    }
-  }
-
-  // 令牌统一由 shared.json 提供（团队共用）；
-  // 只有在配置文件里没有令牌时，才使用本机保存的那个
-  if(!SHARED.token){
-    try{
-      const saved = localStorage.getItem(TOKEN_KEY);
-      if(saved) SHARED.token = cleanToken(saved);
-    }catch(e){}
-  }
-
-  SHARED.ready = !!(SHARED.owner && SHARED.repo && SHARED.token);
-  return SHARED.ready;
-}
-
-/** True when owner/repo are known but no token has been entered yet. */
-function needsToken(){
-  // with a team token in shared.json nobody has to type one
-  return !!(SHARED.owner && SHARED.repo) && !SHARED.token;
-}
-
-/** Save the token from the dialog and start syncing. */
-async function setToken(raw){
-  const t = cleanToken(raw);
-  if(!t){
-    toast('请粘贴 GitHub 令牌');
-    return false;
-  }
-  SHARED.token = t;
-  try{ localStorage.setItem(TOKEN_KEY, t); }catch(e){}
-  SHARED.ready = !!(SHARED.owner && SHARED.repo && SHARED.token);
-  const ok = await pullShared();
-  setSyncBadge(ok ? 'ok' : 'error');
-  render();
-  closeTokenDialog();
-  toast(ok ? '已连接共享数据' : ('连接失败：' + (SHARED.error || '未知错误')));
-  return ok;
-}
-
-/** Forget the token on this machine. */
-function clearToken(){
-  SHARED.token = '';
-  SHARED.ready = false;
-  try{ localStorage.removeItem(TOKEN_KEY); }catch(e){}
-  setSyncBadge('idle');
-}
-
-/* ---------- token dialog ---------- */
-function openTokenDialog(){
-  const bg = document.getElementById('tokenModal');
-  if(!bg) return;
-  const where = SHARED.owner && SHARED.repo
-    ? SHARED.owner + '/' + SHARED.repo
-    : '（未识别仓库，请检查是否从 GitHub Pages 网址打开）';
-  const info = document.getElementById('tokenRepo');
-  if(info) info.textContent = where;
-  const err = document.getElementById('tokenErr');
-  if(err) err.textContent = SHARED.error ? ('上次错误：' + SHARED.error) : '';
-  const inp = document.getElementById('tokenInput');
-  if(inp) inp.value = '';
-  bg.classList.add('on');
-  if(inp && inp.focus) setTimeout(() => inp.focus(), 30);
-}
-function closeTokenDialog(){
-  const bg = document.getElementById('tokenModal');
-  if(bg) bg.classList.remove('on');
-}
-
-/** Read the shared data file. Returns true when it replaced local data. */
-async function pullShared(){
-  // reading needs no token: data.json is public, so every visitor sees the same data
-  if(!SHARED.owner || !SHARED.repo) return false;
-  const br = SHARED.branch || 'main';
-  const rawUrl = 'https://raw.githubusercontent.com/' + SHARED.owner + '/' + SHARED.repo +
-                 '/' + br + '/' + SHARED.path + '?ts=' + Date.now();
-  try{
-    const r = await fetch(rawUrl, { cache: 'no-store' });
-    if(r.status === 404){ return false; }
-    if(!r.ok) throw new Error('HTTP ' + r.status);
-    const data = JSON.parse(await r.text());
-    applyRemote(data);
-    SHARED.lastSync = Date.now();
-    SHARED.error = '';
-    return true;
-  }catch(e){
-    SHARED.error = String(e.message || e);
-    return false;
-  }
-}
-
-/** Overwrite local state with a remote snapshot. */
-function applyRemote(o){
-  state.sales = (o && o.sales) || {};
-  state.regs = (o && o.regs) || {};
-  state.meta = (o && o.meta) || null;
-  localStore('save');
-}
-
-/** Push the current state to the shared file. */
-async function pushShared(){
-  if(!SHARED.ready) return false;
-  try{
-    const body = JSON.stringify({
-      version: 3, updatedAt: new Date().toISOString(), updatedBy: SHARED.user || undefined,
-      sales: state.sales, regs: state.regs, meta: state.meta,
-    });
-    const enc = new TextEncoder().encode(body);
-    let bin = '';
-    enc.forEach(b => { bin += String.fromCharCode(b); });
-    // writing needs the file sha; look it up when we have not read it yet
-    if(!SHARED.sha && SHARED.token){
-      try{
-        const q = SHARED.branch ? ('?ref=' + encodeURIComponent(SHARED.branch)) : '';
-        const head = await fetch(apiUrl() + q, { headers: authHeaders(), cache: 'no-store' });
-        if(head.ok){
-          const hj = await head.json();
-          SHARED.sha = hj.sha || null;
-        }
-      }catch(e){ /* a missing file simply gets created */ }
-    }
-    const payload = {
-      message: 'update sales data ' + new Date().toISOString(),
-      content: btoa(bin),
-      ...(SHARED.sha ? { sha: SHARED.sha } : {}),
-      ...(SHARED.branch ? { branch: SHARED.branch } : {}),
-    };
-    const r = await fetch(apiUrl(), {
-      method: 'PUT',
-      headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders()),
-      body: JSON.stringify(payload),
-    });
-    if(!r.ok){
-      const t = await r.text();
-      if(r.status === 401) SHARED.token = '';
-      throw new Error('HTTP ' + r.status + ' ' + t.slice(0, 120));
-    }
-    const j = await r.json();
-    SHARED.sha = (j && j.content && j.content.sha) || SHARED.sha;
-    SHARED.lastSync = Date.now();
-    SHARED.error = '';
-    return true;
-  }catch(e){
-    SHARED.error = String(e.message || e);
-    return false;
-  }
-}
-
-/* ---------- connection diagnostics (never prints the whole token) ---------- */
-
-/** Compact, safe report about what the page actually loaded. */
-async function diagnoseShared(){
-  const out = [];
-  out.push('配置文件：' + (SHARED.ready ? '已加载' : '未找到 shared.json'));
-  if(!SHARED.ready) return out.join('\n');
-
-  const t = SHARED.token || '';
-  const looksOk = /^github_pat_[A-Za-z0-9_]+$/.test(t);
-  out.push('令牌：长度 ' + t.length + '，首 ' + t.slice(0, 14) + '…，尾 …' + t.slice(-4));
-  out.push('令牌字符集：' + (looksOk ? '正常' : '异常（含空格/换行/中文等）'));
-  out.push('仓库：' + SHARED.owner + '/' + SHARED.repo + ' → ' + SHARED.path);
-
-  // who am I according to GitHub?  (401 here means the token is rejected outright)
-  try{
-    const r = await fetch('https://api.github.com/user', { headers: authHeaders() });
-    if(r.ok){
-      const u = await r.json();
-      out.push('令牌身份：' + (u.login || '未知') + '（GitHub 认可这个令牌）');
-    }else{
-      out.push('令牌身份：被拒绝，HTTP ' + r.status);
-    }
-  }catch(e){
-    out.push('令牌身份：网络请求失败 ' + (e.message || e));
-  }
-
-  // can we read the data file?
-  try{
-    const q = SHARED.branch ? ('?ref=' + encodeURIComponent(SHARED.branch)) : '';
-    const r = await fetch(apiUrl() + q, { headers: authHeaders(), cache: 'no-store' });
-    out.push('读取数据文件：HTTP ' + r.status + (r.status === 404 ? '（文件还不存在，正常）' : ''));
-    if(r.ok){
-      const j = await r.json();
-      SHARED.sha = j.sha;
-      out.push('文件版本：' + j.sha.slice(0, 8));
-    }
-  }catch(e){
-    out.push('读取数据文件：失败 ' + (e.message || e));
-  }
-  return out.join('\n');
-}
-
-/* ==================================================================
-   3d. sign-in + role-based access
-   ------------------------------------------------------------------
-   管理员 (admin)  : 可读可写，能录入、修改、删除
-   普通用户 (viewer): 只读，所有写操作入口都隐藏
-   账号保存在本机 localStorage，刷新不用重新登录。
-   注意：这是页面级的前端校验，用于分配权限、避免误操作；
-   它不能替代服务端鉴权（数据文件仍然是公开可读的）。
-   ================================================================== */
-const AUTH_KEY = 'core-sales-map-auth-v1';
-
-const USERS = [
-  { account: 'A123456', password: '123456', role: 'admin',  label: '管理员' },
-  { account: 'A666666', password: '666666', role: 'viewer', label: '普通用户' },
-];
-
-let session = null;            // { account, role, label, at }
-
-function loadSession(){
-  try{
-    const raw = localStorage.getItem(AUTH_KEY);
-    if(!raw) return null;
-    const o = JSON.parse(raw);
-    if(!o || !o.account) return null;
-    // re-validate against the user table so a stale/tampered value cannot grant admin
-    const u = USERS.find(x => x.account === o.account);
-    if(!u) return null;
-    return { account: u.account, role: u.role, label: u.label, at: o.at || Date.now() };
-  }catch(e){ return null; }
-}
-function saveSession(s){
-  try{
-    if(s) localStorage.setItem(AUTH_KEY, JSON.stringify({ account: s.account, at: s.at }));
-    else localStorage.removeItem(AUTH_KEY);
-  }catch(e){}
-}
-function signIn(account, password){
-  const a = String(account || '').trim();
-  const p = String(password || '');
-  const u = USERS.find(x => x.account === a);
-  if(!u || u.password !== p){
-    return { ok: false, error: !u ? '账号不存在' : '密码错误' };
-  }
-  session = { account: u.account, role: u.role, label: u.label, at: Date.now() };
-  saveSession(session);
-  return { ok: true, role: u.role };
-}
-function signOut(){
-  session = null;
-  saveSession(null);
-  showLogin();
-}
-/** 是否可以写入数据。 */
-function canWrite(){ return !!session && session.role === 'admin'; }
-function isAdmin(){ return canWrite(); }
-
-/* ==================================================================
-   3e. sign-in wiring
-   ================================================================== */
-function showLogin(){
-  const box = document.getElementById('loginScreen');
-  if(box) box.classList.remove('off');
-  const acc = document.getElementById('loginAccount');
-  const pwd = document.getElementById('loginPassword');
-  const err = document.getElementById('loginError');
-  if(err) err.textContent = '';
-  if(pwd) pwd.value = '';
-  if(acc) setTimeout(() => acc.focus(), 30);
-}
-function hideLogin(){
-  const box = document.getElementById('loginScreen');
-  if(box) box.classList.add('off');
-}
-function doLogin(){
-  const acc = (document.getElementById('loginAccount') || {}).value || '';
-  const pwd = (document.getElementById('loginPassword') || {}).value || '';
-  const err = document.getElementById('loginError');
-  const r = signIn(acc, pwd);
-  if(!r.ok){
-    if(err) err.textContent = r.error;
-    return;
-  }
-  hideLogin();
-  applyRole();
-  render();
-  // 登录后立刻拉一次共享数据，不用等自动轮询
-  if(SHARED.owner && SHARED.repo){
-    pullShared().then(ok => {
-      setSyncBadge(ok ? 'ok' : (SHARED.error ? 'error' : 'idle'));
-      if(ok && typeof toast === 'function') toast('已同步最新数据');
-      render();
-    });
-  }
-  toast('已登录：' + (session ? session.label : ''));
-}
-function applyRole(){
-  const ro = !canWrite();
-  document.body.classList.toggle('readonly', ro);
-  updateUserRow();
-}
-function updateUserRow(){
-  const host = document.getElementById('userRow');
-  if(!host) return;
-  if(!session){ host.innerHTML = ''; return; }
-  const ro = session.role !== 'admin';
-  host.innerHTML =
-    '<b>' + session.account + '</b>' +
-    '<span class="role-tag' + (ro ? ' viewer' : '') + '">' + session.label + '</span>' +
-    '<button id="btnSignOut">退出</button>';
-  const b = document.getElementById('btnSignOut');
-  if(b) b.onclick = signOut;
-}
-
-document.addEventListener('DOMContentLoaded', () => {});
-document.addEventListener('click', e => {
-  const t = e.target.closest && e.target.closest('#loginBtn');
-  if(t) doLogin();
-});
-document.addEventListener('keydown', e => {
-  if(e.key === 'Enter'){
-    const box = document.getElementById('loginScreen');
-    if(box && !box.classList.contains('off')) doLogin();
-  }
-});
 
 /* ---------- selectors (pure: exercised by the test suite) ---------- */
 function hasData(){ return Object.keys(state.sales).length > 0; }
@@ -1447,9 +1082,9 @@ function regionOf(iso){
 function countryRanking(active){
   const list = [];
   const seen = new Set();
-  // only the tracked regions ever show up
-  for(const pid of active) for(const iso of productCountries(pid)) if(isTarget(iso)) seen.add(iso);
+  for(const pid of active) for(const iso of productCountries(pid)) seen.add(iso);
   for(const iso of seen){
+    if(!isTarget(iso)) continue;                 // only the tracked regions
     let v = 0;
     const items = [];
     for(const pid of active){
@@ -1504,6 +1139,92 @@ function resolveRegStatus(raw){
   return null;
 }
 
+/* ==================================================================
+   3b. tracked regions
+   ------------------------------------------------------------------
+   Only the 17 sales regions plus the synthetic 「综合区」 bucket are shown
+   anywhere: the map, the ranking, the upload dialogs and the all-data
+   editor.  Everything else in the source workbook is ignored.
+
+   综合区 (ZZ) has no map position on purpose — it collects business that
+   cannot be attributed to a single country, so it is listed last in the
+   ranking and marked 「不在地图上」 on its own page.
+   ================================================================== */
+const SYNTH_ISO = 'ZZ';
+const SYNTH = { cn: '综合区', en: 'Consolidated', noMap: true };
+
+/** The 17 tracked regions, in the order they should be listed. */
+const TARGET_REGIONS = [
+  'EG',  // 埃及
+  'TR',  // 土耳其
+  'SA',  // 沙特阿拉伯
+  'DE',  // 德国
+  'IT',  // 意大利
+  'VN',  // 越南
+  'ID',  // 印度尼西亚
+  'IN',  // 印度
+  'TH',  // 泰国
+  'BR',  // 巴西
+  'AR',  // 阿根廷
+  'PK',  // 巴基斯坦
+  'RU',  // 俄罗斯
+  'KZ',  // 哈萨克斯坦
+  'NG',  // 尼日利亚
+  'KE',  // 肯尼亚
+  'KR',  // 韩国
+];
+
+const TARGET_SET = new Set(TARGET_REGIONS);
+
+/** True for a tracked region or the synthetic bucket. */
+function isTarget(iso){ return iso === SYNTH_ISO || TARGET_SET.has(iso); }
+
+/** The 17 regions plus 综合区, in display order (综合区 last). */
+function targetRegions(){ return TARGET_REGIONS.concat([SYNTH_ISO]); }
+
+function isSynth(iso){ return iso === SYNTH_ISO; }
+
+/** 综合区 is never drawn on the map. */
+function onMap(iso){ return isTarget(iso) && !isSynth(iso); }
+
+/** Display name for a region or the synthetic bucket. */
+function bucketName(iso){
+  if(isSynth(iso)) return SYNTH.cn;
+  const c = CN[iso];
+  return (c && c.cn) || iso;
+}
+
+/**
+ * Ranking rows: one entry per tracked region, always all 18, zero included,
+ * highest first, with 综合区 pinned to the bottom.
+ */
+function rankingRows(active){
+  active = active && active.length ? active : activeProducts();
+  const byIso = new Map();
+  for(const r of countryRanking(active)) byIso.set(r.iso, r);
+
+  const rows = targetRegions().map(iso => {
+    const hit = byIso.get(iso);
+    const items = hit && hit.items && hit.items.length
+      ? hit.items
+      : active.map(pid => ({pid, v: 0}));
+    const v = hit ? hit.v : 0;
+    return {iso, name: bucketName(iso), v, items, synth: isSynth(iso)};
+  });
+
+  // highest first; a region that never sold anything keeps its list position
+  const real = rows.filter(r => !r.synth);
+  const synth = rows.filter(r => r.synth);
+  real.sort((a, b) => (b.v - a.v) || (TARGET_REGIONS.indexOf(a.iso) - TARGET_REGIONS.indexOf(b.iso)));
+  return real.concat(synth);
+}
+
+/** Regions that actually carry a non-zero value for the active products. */
+function countriesWithSales(active){
+  active = active && active.length ? active : activeProducts();
+  return rankingRows(active).filter(r => r.v > 0).map(r => r.iso);
+}
+
 /* projection */
 const MAP_W = 950, MAP_H = 470, LAT_N = 84, LAT_S = -60;
 const K = MAP_W / 360;
@@ -1516,6 +1237,7 @@ function cellRect(row, c){
   const lonL = c * res - 180;
   return {x: X0 + (lonL + 180) * K, y: (LAT_N - latTop) * K, w: res * K, h: res * K};
 }
+
 
 /* ==================================================================
    4b. map drawing (reuses the verified projection + grid)
@@ -1654,9 +1376,9 @@ function buildMap(){
     p.setAttribute('fill', '#17304a');
     p.setAttribute('data-iso', iso);
     p.setAttribute('fill-rule', 'nonzero');
-    p.addEventListener('mousemove', e => { if(isTarget(iso)) onHover(e, iso); });
+    p.addEventListener('mousemove', e => onHover(e, iso));
     p.addEventListener('mouseleave', onLeave);
-    p.addEventListener('click', () => { if(isTarget(iso)) enterCountry(iso); });
+    p.addEventListener('click', () => enterCountry(iso));
     layerLand.appendChild(p);
 
     const c = document.createElementNS(NS, 'path');
@@ -1706,17 +1428,13 @@ function drawWorld(){
   for(const el of layerLand.children){
     const iso = el.getAttribute('data-iso');
     let fill = '#17304a';
-    // countries outside the tracked regions stay plain land, never lit
-    const mine = isTarget(iso) ? sets.find(s => s.iso.has(iso)) : null;
-    const total = isTarget(iso) ? rankByIso[iso] : null;
-    if(total && total.v > 0){
+    const mine = sets.find(s => s.iso.has(iso));
+    const total = rankByIso[iso];
+    if(total){
       const t = Math.pow(total.v / maxV, 0.45);
       const p = cur && sets.some(s => s.pid === cur.id && s.iso.has(iso)) ? cur :
                 PRODUCT_BY_ID[(mine && mine.pid) || active[0]];
       fill = mixColour(p ? p.color : '#4f9cf9', 0.35 + 0.65 * t);
-    }else if(isTarget(iso)){
-      // tracked region with no sales: keep it distinguishable but unlit
-      fill = '#1a3550';
     }
     el.setAttribute('fill', fill);
   }
@@ -1767,13 +1485,6 @@ function drawWorld(){
 const CHART_W = 1000, PAD_L = 62, PAD_R = 18, PAD_T = 26, PAD_B = 66;
 const Y_COLOUR = {2025: '#3b82f6', 2026: '#22d3ee'};
 
-/** Chart viewport height, so the bars fill the middle pane. */
-function chartPlotHeight(){
-  const wa = document.getElementById('chartView');
-  const h = (wa && wa.clientHeight) ? wa.clientHeight : (window.innerHeight || 800) * 0.72;
-  return Math.max(240, Math.round(h - PAD_T - PAD_B - 60));
-}
-
 function drawChart(){
   const iso = state.focus;
   const svgEl = document.getElementById('chart');
@@ -1788,12 +1499,10 @@ function drawChart(){
   const byProduct = state.chartMode === 'product';
   const groups = byProduct ? nP : YEARS.length;
   const perGroup = byProduct ? YEARS.length : nP;
-  // use the available width so 13 products spread across the pane
-  const avail = Math.max(560, (document.getElementById('chartScroll') || {}).clientWidth || CHART_W);
-  const groupW = Math.max(byProduct ? 46 : 150, Math.min(byProduct ? 96 : 220, avail / Math.max(1, groups)));
+  const groupW = Math.min(byProduct ? 78 : 190, 640 / Math.max(1, groups));
   const barW = Math.max(4, (groupW - 18) / Math.max(1, perGroup) - 3);
-  const plotW = Math.max(avail, PAD_L + PAD_R + groups * (groupW + 6));
-  const plotH = chartPlotHeight();
+  const plotW = Math.max(CHART_W, PAD_L + PAD_R + groups * (groupW + 6));
+  const plotH = 300;
   const W = plotW, H = PAD_T + plotH + PAD_B;
 
   const maxV = model.max || 1;
@@ -1880,63 +1589,31 @@ function drawChart(){
    5. view switching
    ================================================================== */
 function enterCountry(iso){
-  // only tracked regions (and the 综合区 bucket) can be opened
+  // only the 17 tracked regions plus 综合区 are reachable
   if(!isTarget(iso)) return;
-  if(!CN[iso] && !isSynth(iso)) return;
+  if(!isSynth(iso) && !CN[iso]) return;
   state.focus = iso;
   document.getElementById('mapView').style.display = 'none';
   document.getElementById('chartView').style.display = 'flex';
+  const c = isSynth(iso) ? SYNTH : CN[iso];
+  const crumbs = document.getElementById('crumbBar');
+  crumbs.classList.add('on');
+  crumbs.innerHTML = '<button class="crumb-back" id="crumbBack">← 返回世界地图</button>' +
+    '<span class="crumb-sep">/</span><b>' + esc(c.cn) + '</b>' +
+    (isSynth(iso)
+      ? '<span class="crumb-tag">不在地图上</span>'
+      : '<span class="crumb-tag">' + esc(regionOf(iso)) + '</span>') +
+    '<span class="crumb-tag">' + esc(c.en || '') + '</span>';
+  document.getElementById('crumbBack').addEventListener('click', exitCountry);
   render();
 }
 function exitCountry(){
   state.focus = null;
   document.getElementById('mapView').style.display = '';
   document.getElementById('chartView').style.display = 'none';
+  document.getElementById('crumbBar').classList.remove('on');
+  document.getElementById('crumbBar').innerHTML = '';
   render();
-}
-
-/** Big country banner: which country you are in, at a glance. */
-function renderCountryHero(){
-  const iso = state.focus;
-  const hero = document.getElementById('countryHero');
-  if(!hero) return;
-  hero.classList.toggle('on', !!iso);
-  // the back button lives in the top bar and only appears on a country page
-  const backBtn = document.getElementById('heroBack');
-  if(!iso){
-    if(backBtn) backBtn.style.display = 'none';
-    return;
-  }
-  const c = { cn: bucketName(iso), en: bucketEn(iso) };
-  document.getElementById('heroFlag').textContent = isSynth(iso) ? '综合' : iso;
-  document.getElementById('heroName').textContent = c.cn;
-  document.getElementById('heroEn').textContent = c.en || '';
-
-  const m = chartModel(iso);
-  const y25 = m.totals.find(t => t.year === '2025').v;
-  const y26 = m.totals.find(t => t.year === '2026').v;
-  const sold = PRODUCTS.filter(p => valueInYear(p.id, iso, '2025') + valueInYear(p.id, iso, '2026') > 0).length;
-  const reg = PRODUCTS.filter(p => isRegistered(iso, p.id)).length;
-  document.getElementById('heroSub').textContent =
-    (isSynth(iso) ? '不在地图上 · ' : bucketRegion(iso) + ' · ') +
-    sold + ' 个产品在售 · ' + reg + '/13 已注册';
-
-  document.getElementById('heroY25').textContent = y25 > 0 ? fmt(y25) : '—';
-  document.getElementById('heroY26').textContent = y26 > 0 ? fmt(y26) : '—';
-  const yoy = document.getElementById('heroYoy');
-  if(y25 > 0 && y26 > 0){
-    const pct = (y26 - y25) / y25 * 100;
-    yoy.textContent = (pct >= 0 ? '↑ ' : '↓ ') + Math.abs(pct).toFixed(1) + '%';
-    yoy.className = pct >= 0 ? 'up' : 'down';
-  }else{
-    yoy.textContent = y25 > 0 ? '新增' : (y26 > 0 ? '—' : '无数据');
-    yoy.className = '';
-  }
-  const back = document.getElementById('heroBack');
-  if(back){
-    back.style.display = 'inline-flex';
-    back.onclick = exitCountry;
-  }
 }
 
 /* ==================================================================
@@ -1956,39 +1633,26 @@ function fmt(v){
 function renderLeft(){
   const host = document.getElementById('prodList');
   const focus = state.focus;
-  // a compact "which country" strip on top of the product list
-  let lc = document.getElementById('lcolCountry');
-  if(!lc){
-    lc = document.createElement('div');
-    lc.id = 'lcolCountry';
-    lc.className = 'lcol-country';
-    document.getElementById('lcolHead').before(lc);
-  }
-  lc.classList.toggle('on', !!focus);
-  lc.innerHTML = focus
-    ? '<span class="lc-dot"></span><span class="lc-name">' + esc(bucketName(focus)) + '</span>' +
-      '<span class="lc-tip">红色 = 该国未注册</span>'
-    : '';
   const head = document.getElementById('lcolHead');
-  head.textContent = focus ? '13 个核心产品' : '13 个核心产品';
+  head.textContent = focus
+    ? bucketName(focus) + ' · 13 个核心产品（红色 = 未注册）'
+    : '13 个核心产品';
 
   host.innerHTML = PRODUCTS.map(p => {
     if(focus){
       // country page: show registration, and highlight products that sell here
       const reg = isRegistered(focus, p.id);
       const v = valueInYear(p.id, focus, PREV_YEAR) + valueInYear(p.id, focus, CURRENT_YEAR);
-      return '<button class="prod' + (reg ? '' : ' noreg') + '" data-pid="' + p.id + '" ' +
-        'title="' + esc(p.name + (reg ? '：已注册' : '：未注册')) + '">' +
+      return '<button class="prod' + (reg ? '' : ' noreg') + '" data-pid="' + p.id + '">' +
         '<span class="sw" style="background:' + p.color + '"></span>' +
         '<span class="nm"><b>' + esc(p.name) + '</b>' +
-          '<small>' + (v > 0 ? '两年合计 ' + fmt(v) : (reg ? '该国暂无销量' : '未注册 · 暂无销量')) + '</small></span>' +
+          '<small>' + (v > 0 ? '两年合计 ' + fmt(v) : '该国暂无销量') + '</small></span>' +
         (reg ? '<span class="cnt"></span>' : '<span class="unreg">未注册</span>') +
       '</button>';
     }
     const n = productCountries(p.id).length;
     const on = state.sel.has(p.id) || (state.mode === 'all' && n > 0);
-    return '<button class="prod' + (on ? ' on' : '') + '" data-pid="' + p.id + '" ' +
-      'title="' + esc(p.name + '：' + (n ? n + ' 个国家有销售' : '暂无销售')) + '">' +
+    return '<button class="prod' + (on ? ' on' : '') + '" data-pid="' + p.id + '">' +
       '<span class="sw" style="background:' + p.color + ';opacity:' + (on ? 1 : .35) + '"></span>' +
       '<span class="nm"><b>' + esc(p.name) + '</b>' +
         '<small>' + (n ? n + ' 个国家/地区有销售' : '暂无销售') + '</small></span>' +
@@ -2003,11 +1667,12 @@ function renderLeft(){
     });
   });
 
+  document.getElementById('sideTools').style.display = state.focus ? 'none' : '';
   document.getElementById('sideFoot').innerHTML = state.focus
-    ? '<span>' + esc(bucketName(state.focus)) + '：' + PRODUCTS.filter(p => isRegistered(state.focus, p.id)).length +
+    ? '<span>' + bucketName(state.focus) + '：' + PRODUCTS.filter(p => isRegistered(state.focus, p.id)).length +
       '/13 已注册</span>'
     : '<span>已点亮 <b>' + PRODUCTS.filter(p => productCountries(p.id).length).length + '</b>/13 个产品</span>' +
-      '<span>覆盖国家/地区 <b>' + Object.keys(state.sales).filter(iso => state.sales[iso] && Object.keys(state.sales[iso]).length).length + '</b></span>';
+      '<span>覆盖国家/地区 <b>' + Object.keys(state.sales).filter(iso => countryTotal(iso) >= 0 && state.sales[iso]).length + '</b></span>';
   document.getElementById('dataTag').textContent = hasData() || hasRegs()
     ? (state.meta && state.meta.source ? state.meta.source : '已录入数据')
     : '未录入数据';
@@ -2027,83 +1692,7 @@ function toggleProduct(pid, additive){
 /* ==================================================================
    7. right column — ranking (world) / upload (country)
    ================================================================== */
-/* ==================================================================
-   7. right column — ranking (world) / upload (country)
-   ================================================================== */
-
-/**
- * 综合区：a sales bucket that is not a place on the map.
- * It never gets a shape or a map marker, but behaves like a country
- * everywhere else (it appears in the ranking and has its own upload page).
- */
-const SYNTH = { cn: '综合区', en: 'Miscellaneous', r: '其他', c: [0, 0] };
-const isSynth = (iso) => iso === SYNTH_ISO;
-const onMap = (iso) => !!CN[iso];
-
-/**
- * 重点区域白名单：只有这些国家/地区会出现在排行、地图与上传入口中。
- * 名单以外的国家即使数据里出现，也不会被展示或录入。
- */
-const TARGET_REGIONS = ['EG', 'TR', 'SA', 'DE', 'IT', 'VN', 'ID', 'IN', 'TH',
-                        'BR', 'AR', 'PK', 'RU', 'KZ', 'NG', 'KE', 'KR'];
-const TARGET_SET = new Set(TARGET_REGIONS.concat([SYNTH_ISO]));
-/** Is this country/bucket one of the regions we track? */
-function isTarget(iso){ return TARGET_SET.has(iso); }
-/** Tracked regions in the order the business listed them, 综合区 last. */
-function targetRegions(){ return TARGET_REGIONS.concat([SYNTH_ISO]); }
-
-function bucketName(iso){ return isSynth(iso) ? SYNTH.cn : (CN[iso] || { cn: iso }).cn; }
-function bucketEn(iso){ return isSynth(iso) ? SYNTH.en : ((CN[iso] || {}).en || ''); }
-function bucketRegion(iso){ return isSynth(iso) ? SYNTH.r : regionOf(iso); }
-
-/** Countries (incl. 综合区) among the tracked regions that have at least one row. */
-function countriesWithSales(){
-  return Object.keys(state.sales).filter(iso => {
-    if(!isTarget(iso)) return false;
-    const b = state.sales[iso];
-    if(!b) return false;
-    for(const r of Object.values(b)) if((+r.v || 0) > 0 || r.n) return true;
-    return false;
-  });
-}
-
-/**
- * Ranking rows for the home page: every country that has data, with the ones
- * that sold nothing under the current product/year filter kept and shown as 0.
- * 综合区 is always kept at the end so it never mixes with real geography.
- */
-/**
- * Ranking rows for the home page: always the tracked regions (重点区域), with
- * the ones that sold nothing under the current product/year filter shown as 0.
- * 综合区 is always kept at the end so it never mixes with real geography.
- */
-function rankingRows(active){
-  const ranked = countryRanking(active);
-  const have = {};
-  for(const r of ranked) have[r.iso] = r;
-  const rows = [];
-  // every tracked region gets a row, even with no data at all
-  for(const iso of targetRegions()) rows.push(have[iso] || { iso, v: 0, items: [] });
-  // anything else that carries data but is not tracked is dropped on purpose
-  // 综合区 always sits at the bottom, even when it has the highest number
-  rows.sort((a, b) => {
-    if(isSynth(a.iso) !== isSynth(b.iso)) return isSynth(a.iso) ? 1 : -1;
-    return (b.v - a.v) || (TARGET_REGIONS.indexOf(a.iso) - TARGET_REGIONS.indexOf(b.iso));
-  });
-  return rows;
-}
-
 function renderRight(){
-  // the "all uploaded data" entry belongs to the home page only
-  const foot = document.getElementById('panelFoot');
-  if(foot){
-    foot.classList.toggle('off', !!state.focus);
-    const sub = document.getElementById('allDataSub');
-    if(sub && !state.focus){
-      const n = allUploadedRows().length;
-      sub.textContent = n ? ('共 ' + n + ' 条 · 点开可修改') : '还没有上传任何数据';
-    }
-  }
   if(state.focus) renderCountryUploadPanel();
   else renderCountryRanking();
 }
@@ -2113,35 +1702,29 @@ function renderCountryRanking(){
   const statRow = document.getElementById('statRow');
   statRow.style.display = '';
   const active = activeProducts();
-  const ranked = rankingRows(active);
+  const ranked = rankingRows(active);          // always 18 rows, 综合区 last
   const cur = currentProduct();
-  document.getElementById('statCtry').textContent = ranked.length;
+  document.getElementById('statCtry').textContent = ranked.filter(r => r.v > 0).length || '—';
   const total = ranked.reduce((s, r) => s + r.v, 0);
-  document.getElementById('statSum').textContent = fmt(total);
+  document.getElementById('statSum').textContent = total > 0 ? fmt(total) : '—';
   document.getElementById('statSumLabel').textContent =
     (state.year === 'all' ? '合计销量' : state.year + ' 年合计');
   const sub = document.getElementById('panelSub');
   sub.textContent = cur ? cur.name : (state.mode === 'all' ? '全部产品' : '');
   const body = document.getElementById('panelBody');
 
-  if(!ranked.length){
-    body.innerHTML = '<div class="empty"><b>还没有任何销量数据</b>点右下角「查看全部已上传数据」可以记录，<br>或点击地图上的国家进入国家页上传。<br>' +
-      '在右侧「上传销量」录入该国的数据。<br><br>' +
-      '首页的国家排行 = 各国已录入数据的总和。' +
-      '<br>没有销量的国家会显示为 0。</div>';
-    return;
-  }
-  const max = Math.max(1, ranked[0].v);
-  body.innerHTML = '<div class="rank-head"><span>国家 / 地区（全部）</span><span>合计销量</span></div>' +
+  const max = Math.max(1, ...ranked.map(r => r.v));
+  body.innerHTML = '<div class="rank-head"><span>国家 / 地区</span><span>合计销量</span></div>' +
     ranked.map((r, i) => {
-      const w = r.v > 0 ? Math.max(3, r.v / max * 100) : 0;
-      const col = cur ? cur.color : ((PRODUCT_BY_ID[((r.items || [])[0] || {}).pid] || {}).color || '#4f9cf9');
-      return '<div class="ctry' + (r.v > 0 ? '' : ' zero') + (isSynth(r.iso) ? ' synth' : '') +
-        '" data-iso="' + r.iso + '">' +
-        '<div class="n"><span class="rk">' + (i + 1) + '</span><i style="background:' + col +
-          ';opacity:' + (r.v > 0 ? 1 : .3) + '"></i>' +
-          '<b>' + esc(bucketName(r.iso)) + '</b>' +
-          (isSynth(r.iso) ? '<span class="synth-tag">不在地图上</span>' : '') + '</div>' +
+      const col = cur ? cur.color
+        : ((PRODUCT_BY_ID[(r.items.find(x => x.v > 0) || r.items[0] || {}).pid] || {}).color || '#4f9cf9');
+      const w = Math.max(r.v > 0 ? 3 : 0, r.v / max * 100);
+      const cls = 'ctry' + (r.synth ? ' synth' : '') + (r.v > 0 ? '' : ' zero');
+      return '<div class="' + cls + '" data-iso="' + r.iso + '">' +
+        '<div class="n"><span class="rk">' + (r.v > 0 ? (i + 1) : '·') + '</span>' +
+          '<i style="background:' + (r.v > 0 ? col : '#2a3a4d') + '"></i>' +
+          '<b>' + esc(r.name) + '</b>' +
+          (r.synth ? '<span class="tag-nomap">不在地图上</span>' : '') + '</div>' +
         '<div class="v">' + fmt(r.v) + '</div>' +
         '<div class="bar"><span style="width:' + w + '%;background:' + col + '"></span></div>' +
       '</div>';
@@ -2152,11 +1735,10 @@ function renderCountryRanking(){
 
 function renderCountryUploadPanel(){
   const iso = state.focus;
-  const c = { cn: bucketName(iso) };
-  document.getElementById('panelTitle').textContent = c.cn + ' · 数据录入';
+  const nm = bucketName(iso);
+  document.getElementById('panelTitle').textContent = nm + ' · 数据录入';
   document.getElementById('statRow').style.display = 'none';
   const regCount = PRODUCTS.filter(p => isRegistered(iso, p.id)).length;
-  const soldCount = PRODUCTS.filter(p => (valueInYear(p.id, iso, PREV_YEAR) + valueInYear(p.id, iso, CURRENT_YEAR)) > 0).length;
   document.getElementById('panelSub').textContent = regCount + '/13 已注册';
 
   const regRows = PRODUCTS.map(p => {
@@ -2170,32 +1752,133 @@ function renderCountryUploadPanel(){
       '<em style="color:' + col + '">' + st + '</em></div>';
   }).join('');
 
-  // compact action buttons; every one of them opens a dialog
   document.getElementById('panelBody').innerHTML =
-    '<div class="mini-actions">' +
-      '<button class="mini-btn" data-mini="salesFile"><b>📄</b><span>上传销量</span></button>' +
-      '<button class="mini-btn" data-mini="salesManual"><b>✎</b><span>手动填销量</span></button>' +
-      '<button class="mini-btn" data-mini="regsFile"><b>📄</b><span>上传注册表</span></button>' +
-      '<button class="mini-btn" data-mini="regsManual"><b>✎</b><span>手动填注册</span></button>' +
+    '<div class="mini-group">' +
+      '<div class="mini-lbl">销量<span class="badge-n">按年份</span></div>' +
+      '<div class="btn-tiny-row">' +
+        '<button class="mini" data-mini="salesFile">选择文件</button>' +
+        '<button class="mini" data-mini="salesManual">手动录入</button>' +
+      '</div>' +
     '</div>' +
-    '<div class="mini-note">销量 ' + soldCount + '/13 个产品有数据 · 注册 ' + regCount + '/13</div>' +
-    '<div class="mini-sec">注册状态</div>' +
-    '<div class="reg-list">' + regRows + '</div>' +
-    '<div class="mini-sec">其它</div>' +
-    '<div class="mini-actions">' +
-      '<button class="mini-btn" data-act="export"><b>⤓</b><span>导出全部</span></button>' +
-      '<button class="mini-btn danger" data-act="clearCountry"><b>⌫</b><span>清空本国</span></button>' +
+    '<div class="mini-group">' +
+      '<div class="mini-lbl">注册信息<span class="badge-n">' + regCount + '/13</span></div>' +
+      '<div class="btn-tiny-row">' +
+        '<button class="mini" data-mini="regsFile">选择文件</button>' +
+        '<button class="mini" data-mini="regsManual">手动录入</button>' +
+      '</div>' +
+      '<div class="reg-list">' + regRows + '</div>' +
+    '</div>' +
+    '<div class="btn-tiny-row" style="margin-top:10px">' +
+      '<button class="mini" data-act="export">导出该国数据</button>' +
+      '<button class="mini danger" data-act="clearCountry">清空该国数据</button>' +
     '</div>';
+
+  const body2 = document.getElementById('panelBody');
+  if(body2 && body2.querySelectorAll){
+    body2.querySelectorAll('[data-mini]').forEach(b => {
+      b.onclick = () => {
+        const k = b.getAttribute('data-mini');
+        if(k === 'salesFile') openUpload('sales');
+        else if(k === 'regsFile') openUpload('regs');
+        else if(k === 'salesManual') openManual('sales');
+        else if(k === 'regsManual') openManual('regs');
+      };
+    });
+    body2.querySelectorAll('[data-act]').forEach(b => {
+      b.onclick = () => {
+        const k = b.getAttribute('data-act');
+        if(k === 'export') exportCountry(iso);
+        else if(k === 'clearCountry') clearCountry(iso);
+      };
+    });
+  }
+}
+
+/** Export one region's sales + registrations as a CSV. */
+function exportCountry(iso){
+  const rows = [];
+  for(const y of YEARS){
+    for(const p of PRODUCTS){
+      const v = valueInYear(p.id, iso, y);
+      const r = regOf(iso, p.id) || {};
+      if(v > 0 || r.s) rows.push([bucketName(iso), p.name, y, v, r.s || '', r.exp || '']);
+    }
+  }
+  if(!rows.length){ toast('这个地区还没有数据'); return; }
+  downloadCsv('数据-' + bucketName(iso) + '.csv',
+    ['国家', '产品名称', '年份', '销量', '注册证', '有效期'], rows);
+  toast('已导出 ' + bucketName(iso) + ' 的数据');
+}
+
+/** Wipe one region's sales + registrations (admin only, confirms first). */
+function clearCountry(iso){
+  if(!canWrite()){ toast('普通用户只能查看，无法删除数据'); return; }
+  if(!confirm('确定清空「' + bucketName(iso) + '」的全部销量与注册数据？')) return;
+  delete state.sales[iso];
+  delete state.regs[iso];
+  state.meta = { source: '清空 ' + bucketName(iso), at: Date.now() };
+  saveState();
+  render();
+  toast('已清空 ' + bucketName(iso) + ' 的数据');
 }
 
 /* ==================================================================
    8. chart view refresh + top bar
    ================================================================== */
+/** The big "which country am I looking at" strip above the chart. */
+function renderHero(){
+  const iso = state.focus;
+  const flag = document.getElementById('heroFlag');
+  const name = document.getElementById('heroName');
+  const en = document.getElementById('heroEn');
+  const sub = document.getElementById('heroSub');
+  if(!iso){
+    if(flag) flag.textContent = '🌍';
+    if(name) name.textContent = '全球';
+    if(en) en.textContent = 'World';
+    if(sub) sub.textContent = state.mode === 'all' ? '全部产品' : '按左侧列表点亮产品';
+    ['heroY25', 'heroY26', 'heroYoy'].forEach(id => {
+      const e = document.getElementById(id); if(e) e.textContent = '—';
+    });
+    return;
+  }
+  const c = isSynth(iso) ? SYNTH : CN[iso];
+  const sold = PRODUCTS.filter(p => valueInYear(p.id, iso, PREV_YEAR) > 0 ||
+                                   valueInYear(p.id, iso, CURRENT_YEAR) > 0).length;
+  const regCount = PRODUCTS.filter(p => isRegistered(iso, p.id)).length;
+  const y25 = PRODUCTS.reduce((s, p) => s + valueInYear(p.id, iso, PREV_YEAR), 0);
+  const y26 = PRODUCTS.reduce((s, p) => s + valueInYear(p.id, iso, CURRENT_YEAR), 0);
+
+  if(flag) flag.textContent = isSynth(iso) ? '🗂' : iso;
+  if(name) name.textContent = c.cn;
+  if(en) en.textContent = c.en || '';
+  if(sub){
+    sub.textContent = (isSynth(iso) ? '综合区 · 不在地图上 · ' : (regionOf(iso) + ' · ')) +
+      sold + ' 个产品在售 · ' + regCount + ' 个已注册';
+  }
+  const e25 = document.getElementById('heroY25');
+  const e26 = document.getElementById('heroY26');
+  const eyoy = document.getElementById('heroYoy');
+  if(e25) e25.textContent = y25 > 0 ? fmt(y25) : '—';
+  if(e26) e26.textContent = y26 > 0 ? fmt(y26) : '—';
+  if(eyoy){
+    if(y25 > 0 && y26 > 0){
+      const pct = Math.round((y26 - y25) / y25 * 100);
+      eyoy.textContent = (pct >= 0 ? '+' : '') + pct + '%';
+      eyoy.style.color = pct >= 0 ? '#5df0ab' : '#ff9c7a';
+    }else{
+      eyoy.textContent = '—';
+      eyoy.style.color = '';
+    }
+  }
+}
+
 function renderTopbar(){
   const an = document.getElementById('activeName');
   const yearChips = document.getElementById('yearChips');
   if(state.focus){
-    an.innerHTML = '<span class="dot" style="background:#4f9cf9"></span><span>' + esc(bucketName(state.focus)) + '</span>' +
+    const c = isSynth(state.focus) ? SYNTH : CN[state.focus];
+    an.innerHTML = '<span class="dot" style="background:#4f9cf9"></span><span>' + esc(c.cn) + '</span>' +
       '<em>13 个核心产品 · 2025 / 2026 销量</em>';
     yearChips.innerHTML =
       '<button class="chip' + (state.chartMode === 'product' ? ' on' : '') + '" data-cmode="product">按产品对比</button>' +
@@ -2227,18 +1910,13 @@ function renderTopbar(){
 function render(){
   renderTopbar();
   renderLeft();
-  renderCountryHero();
+  renderHero();
   if(state.focus) drawChart();
   else drawWorld();
   renderRight();
 }
 
 window.addEventListener('resize', () => { if(state.focus) drawChart(); else applyZoom(); });
-
-document.addEventListener('visibilitychange', () => {
-  if(!document.hidden && SHARED.owner && SHARED.repo) pullShared().then(ok => { if(ok) render(); });
-});
-
 
 /* ==================================================================
    9. table parsing  (pure functions, no DOM)
@@ -2570,8 +2248,7 @@ function parseJson(obj, source){
 }
 
 
-
-/* ==================================================================
+﻿/* ==================================================================
    10. uploads — country page is the only place data is entered
    ------------------------------------------------------------------
    Sales : country = the current page (must match, otherwise rejected)
@@ -2689,7 +2366,6 @@ function openUpload(kind){
   document.getElementById('parseReport').innerHTML = '';
   document.getElementById('footHint').textContent = '';
   document.getElementById('btnApply').disabled = true;
-  syncTemplateBar();
   modal.classList.add('on');
 }
 document.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', () => modal.classList.remove('on')));
@@ -2845,84 +2521,25 @@ function openManual(){
       '<td><input type="number" step="any" class="m-in" data-y="' + PREV_YEAR + '" value="' + (a || '') + '" placeholder="0"></td>' +
       '<td><input type="number" step="any" class="m-in" data-y="' + CURRENT_YEAR + '" value="' + (b || '') + '" placeholder="0"></td></tr>';
   }).join('');
-  document.getElementById('modalTitle').textContent = bucketName(iso) + ' · 手动录入销量';
+  document.getElementById('modalTitle').textContent = CN[iso].cn + ' · 手动录入销量';
   document.getElementById('parseReport').innerHTML =
-    '<div class="kv" style="margin-bottom:10px"><div class="k">国家</div><div class="v">' + esc(bucketName(iso)) + '</div></div>' +
+    '<div class="kv" style="margin-bottom:10px"><div class="k">国家</div><div class="v">' + esc(CN[iso].cn) + '</div></div>' +
     '<table class="tbl"><thead><tr><th>产品</th><th>' + PREV_YEAR + '</th><th>' + CURRENT_YEAR + '</th></tr></thead><tbody>' +
     rows + '</tbody></table>' +
     '<style>.m-in{width:92px;background:#102133;border:1px solid #1b3149;border-radius:6px;color:#e8f1fa;padding:3px 7px;font:inherit;font-size:12.5px}</style>';
   document.getElementById('footHint').textContent = '留空表示该年没有数据';
   pending = {kind: 'manual', iso};
-  syncTemplateBar();
   document.getElementById('btnApply').disabled = false;
   modal.classList.add('on');
 }
 
-/** Manual registration entry: one row per product, status + optional expiry. */
-function openManualRegs(){
-  const iso = state.focus;
-  if(!iso) return;
-  const statuses = ['有效', '认证中', '过期', '无'];
-  const rows = PRODUCTS.map(p => {
-    const r = regOf(iso, p.id) || {};
-    const cur = r.s || '';
-    const opts = ['<option value="">未录入</option>'].concat(statuses.map(s =>
-      '<option value="' + s + '"' + (cur === s ? ' selected' : '') + '>' + s + '</option>')).join('');
-    return '<tr data-pid="' + p.id + '"><td>' + esc(p.name) + '</td>' +
-      '<td><select class="r-sel">' + opts + '</select></td>' +
-      '<td><input type="text" class="r-exp" value="' + esc(r.exp || '') + '" placeholder="2028-05-31"></td></tr>';
-  }).join('');
-  document.getElementById('modalTitle').textContent = bucketName(iso) + ' · 手动录入注册信息';
-  document.getElementById('parseReport').innerHTML =
-    '<div class="kv" style="margin-bottom:10px"><div class="k">国家</div><div class="v">' + esc(bucketName(iso)) + '</div></div>' +
-    '<table class="tbl"><thead><tr><th>产品</th><th>注册状态</th><th>有效期（可选）</th></tr></thead><tbody>' +
-    rows + '</tbody></table>' +
-    '<div class="hint">选「未录入」并保存，表示该校该产品没有注册记录。有效期留空也可以，过期日期会自动降级为「过期」。</div>';
-  document.getElementById('footHint').textContent = '保存后立即生效';
-  pending = {kind: 'manualRegs', iso};
-  syncTemplateBar();
-  document.getElementById('btnApply').disabled = false;
-  modal.classList.add('on');
-}
-
-/** Route the small buttons to their dialogs. */
 document.addEventListener('click', e => {
-  const b = e.target.closest && e.target.closest('[data-mini]');
-  if(!b) return;
-  const what = b.getAttribute('data-mini');
-  if(what === 'salesFile') openUpload('sales');
-  if(what === 'regsFile') openUpload('regs');
-  if(what === 'salesManual') openManual();
-  if(what === 'regsManual') openManualRegs();
+  const b = e.target.closest && e.target.closest('#btnManual');
+  if(b) openManual();
 });
-
-/** Bottom-of-ranking entry: review / edit every uploaded record. */
-document.addEventListener('click', async e => {
-  const dg = e.target.closest && e.target.closest('#btnDiag');
-  if(!dg) return;
-  dg.textContent = '检查中…';
-  const report = await diagnoseShared();
-  dg.textContent = '诊断';
-  document.getElementById('modalTitle').textContent = '共享连接诊断';
-  document.getElementById('parseReport').innerHTML =
-    '<pre class="diag">' + report.replace(/[<>&]/g, c => ({'<':'&lt;','>':'&gt;','&':'&amp;'}[c])) + '</pre>';
-  pending = { kind: 'diag' };
-  document.getElementById('btnApply').disabled = true;
-  document.getElementById('footHint').textContent = '把这段内容截图发给我即可（不含完整令牌）';
-  modal.classList.add('on');
-});
-
 document.addEventListener('click', e => {
-  const t = e.target.closest && e.target.closest('#btnAllData');
-  if(t) openAllData();
-});
-/** Row delete inside the all-data editor. */
-document.addEventListener('click', e => {
-  const d = e.target.closest && e.target.closest('#parseReport [data-del]');
-  if(d){
-    const tr = d.closest && d.closest('tr[data-kind]');
-    if(tr) deleteAllDataRow(tr);
-  }
+  const t = e.target.closest && e.target.closest('#dropSales, #dropRegs');
+  if(t){ openUpload(t.id === 'dropSales' ? 'sales' : 'regs'); }
 });
 
 /* manual apply (hooked separately so btnApply can handle both) */
@@ -2936,39 +2553,575 @@ document.getElementById('btnApply').onclick = () => {
       const pid = tr.getAttribute('data-pid');
       tr.querySelectorAll('.m-in').forEach(inp => {
         const y = inp.getAttribute('data-y');
-        const raw = String(inp.value || '').trim();
+        const raw = inp.value.trim();
         if(raw === ''){ delete bucket[rowKey(pid, y)]; return; }
         bucket[rowKey(pid, y)] = {v: +raw || 0, n: 1};
         n++;
       });
     });
-    state.meta = {source: bucketName(iso) + ' · 手动录入', at: Date.now()};
+    state.meta = {source: CN[iso].cn + ' · 手动录入', at: Date.now()};
     saveState(); modal.classList.remove('on'); render();
-    toast('已保存 ' + bucketName(iso) + ' 的销量');
+    toast('已保存 ' + CN[iso].cn + ' 的销量');
     return;
   }
-  if(pending && pending.kind === 'manualRegs'){
-    const iso = pending.iso;
-    const regs = state.regs[iso] || (state.regs[iso] = {});
-    let n = 0;
-    document.querySelectorAll('#parseReport tr[data-pid]').forEach(tr => {
-      const pid = tr.getAttribute('data-pid');
-      const sel = tr.querySelector('.r-sel');
-      const exp = tr.querySelector('.r-exp');
-      const st = sel ? String(sel.value || '').trim() : '';
-      if(!st){ delete regs[pid]; return; }
-      regs[pid] = {s: st, no: '', exp: normalizeDate(exp ? exp.value : '')};
-      n++;
-    });
-    if(!Object.keys(regs).length) delete state.regs[iso];
-    state.meta = {source: bucketName(iso) + ' · 手动录入注册', at: Date.now()};
-    saveState(); modal.classList.remove('on'); render();
-    toast('已保存 ' + bucketName(iso) + ' 的注册信息（' + n + ' 个产品）');
-    return;
-  }
-  if(pending && pending.kind === 'allData'){ saveAllData(); return; }
   originalApply();
 };
+
+/* ---------- export / clear (world view only) ---------- */
+document.getElementById('btnExport').onclick = () => {
+  if(!hasData() && !hasRegs()) return toast('还没有可导出的数据');
+  const rows = [], regs = [];
+  for(const [iso, bucket] of Object.entries(state.sales)){
+    for(const [k, r] of Object.entries(bucket || {})){
+      const s = splitKey(k);
+      rows.push({国家: iso, 产品: (PRODUCT_BY_ID[s.pid] || {name: s.pid}).name,
+                 年份: s.y === 'all' ? '' : s.y, 销量: r.v || 0});
+    }
+  }
+  for(const [iso, m] of Object.entries(state.regs)){
+    for(const [pid, r] of Object.entries(m || {})){
+      regs.push({国家: iso, 产品: (PRODUCT_BY_ID[pid] || {name: pid}).name,
+                 注册证: (r && r.s) || '', 证书编号: (r && r.no) || '', 有效期: (r && r.exp) || ''});
+    }
+  }
+  const blob = new Blob([JSON.stringify({version: 3, exportedAt: new Date().toISOString(), rows, regs}, null, 2)],
+    {type: 'application/json'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = '核心产品全球销售-数据快照.json';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  toast('已导出 ' + rows.length + ' 条销量 + ' + regs.length + ' 条注册信息');
+};
+document.getElementById('btnBulk').onclick = () => openUpload('batch');
+document.getElementById('btnClear').onclick = () => {
+  if(!hasData() && !hasRegs()) return;
+  if(!confirm('确定清除全部数据？（销量与注册信息，可从导出文件恢复）')) return;
+  state.sales = {}; state.regs = {}; state.meta = null; state.sel.clear();
+  saveState(); render(); toast('已清空');
+};
+
+/* ---------- hover / zoom on the map ---------- */
+const tip = document.getElementById('tip');
+let drag = null;
+function onHover(e, iso){
+  const active = activeProducts();
+  const cur = currentProduct();
+  const c = CN[iso];
+  if(!c) return;
+  const items = active.map(pid => ({
+    pid, v: valueOf(pid, iso), sold: productCountries(pid).includes(iso),
+    name: (PRODUCT_BY_ID[pid] || {}).name || pid,
+  })).filter(x => x.sold);
+  let html = '<b>' + esc(c.cn) + '</b><div class="sub">' + esc(c.en) + ' · ' + esc(regionOf(iso)) + '</div>';
+  if(items.length){
+    html += items.slice(0, 6).map(it =>
+      '<div class="val"><span>' + esc(it.name) + '</span><b>' + (it.v ? fmt(it.v) : '有销售') + '</b></div>').join('');
+    html += '<div class="sub" style="margin-top:4px">点击进入「' + esc(c.cn) + '」录入/查看</div>';
+  }else{
+    const total = PRODUCTS.reduce((s, p) => s + valueOf(p.id, iso), 0);
+    html += '<div class="val"><span>该国合计</span><b>' + (total ? fmt(total) : '暂无销量') + '</b></div>' +
+      '<div class="sub" style="margin-top:4px">点击进入「' + esc(c.cn) + '」录入数据</div>';
+  }
+  tip.innerHTML = html;
+  const r = svg.getBoundingClientRect();
+  tip.style.left = Math.min(e.clientX - r.left + 16, r.width - 210) + 'px';
+  tip.style.top = Math.max(8, e.clientY - r.top - 10) + 'px';
+  tip.classList.add('on');
+}
+function onLeave(){ tip.classList.remove('on'); }
+
+svg.addEventListener('pointerdown', e => {
+  drag = {x: e.clientX, y: e.clientY, ox: state.zoom.x, oy: state.zoom.y, moved: false};
+  svg.classList.add('dragging');
+  if(svg.setPointerCapture) svg.setPointerCapture(e.pointerId);
+});
+svg.addEventListener('pointermove', e => {
+  if(!drag) return;
+  const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+  if(Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true;
+  const r = svg.getBoundingClientRect();
+  state.zoom.x = drag.ox + dx * (MAP_W / r.width);
+  state.zoom.y = drag.oy + dy * (MAP_H / r.height);
+  applyZoom();
+});
+svg.addEventListener('pointerup', () => { drag = null; svg.classList.remove('dragging'); });
+svg.addEventListener('pointercancel', () => { drag = null; svg.classList.remove('dragging'); });
+svg.addEventListener('wheel', e => {
+  e.preventDefault();
+  const r = svg.getBoundingClientRect();
+  const mx = (e.clientX - r.left) / r.width * MAP_W;
+  const my = (e.clientY - r.top) / r.height * MAP_H;
+  zoomAt(mx, my, e.deltaY < 0 ? 1.18 : 1 / 1.18);
+}, {passive: false});
+function zoomAt(mx, my, f){
+  const z = state.zoom;
+  const k2 = Math.max(1, Math.min(8, z.k * f));
+  const cx = MAP_W / 2, cy = MAP_H / 2;
+  const px = (mx - (cx - z.k * cx + z.x)) / z.k;
+  const py = (my - (cy - z.k * cy + z.y)) / z.k;
+  z.k = k2;
+  z.x = mx - k2 * px - (cx - k2 * cx);
+  z.y = my - k2 * py - (cy - k2 * cy);
+  if(k2 === 1){ z.x = 0; z.y = 0; }
+  applyZoom();
+}
+document.getElementById('zoomIn').onclick = () => zoomAt(MAP_W / 2, MAP_H / 2, 1.3);
+document.getElementById('zoomOut').onclick = () => zoomAt(MAP_W / 2, MAP_H / 2, 1 / 1.3);
+document.getElementById('zoomReset').onclick = () => { state.zoom = {k: 1, x: 0, y: 0}; applyZoom(); };
+document.addEventListener('keydown', e => { if(e.key === 'Escape' && state.focus) exitCountry(); });
+
+/* ---------- product mode chips ---------- */
+document.querySelectorAll('.chip[data-mode]').forEach(b => {
+  b.addEventListener('click', () => {
+    state.mode = b.getAttribute('data-mode');
+    document.querySelectorAll('.chip[data-mode]').forEach(x => x.classList.toggle('on', x === b));
+    if(state.mode === 'single' && state.sel.size > 1){
+      const last = [...state.sel].pop();
+      state.sel = new Set([last]);
+    }
+    saveState(); render();
+  });
+});
+
+
+/* ==================================================================
+   3d. sign-in + role-based access
+   ------------------------------------------------------------------
+   管理员 (admin)  : 可读可写，能录入、修改、删除
+   普通用户 (viewer): 只读，所有写操作入口都隐藏
+   账号保存在本机 localStorage，刷新不用重新登录。
+   注意：这是页面级的前端校验，用于分配权限、避免误操作；
+   它不能替代服务端鉴权（数据文件仍然是公开可读的）。
+   ================================================================== */
+const AUTH_KEY = 'core-sales-map-auth-v1';
+
+const USERS = [
+  { account: 'A123456', password: '123456', role: 'admin',  label: '管理员' },
+  { account: 'A666666', password: '666666', role: 'viewer', label: '普通用户' },
+];
+
+let session = null;            // { account, role, label, at }
+
+function loadSession(){
+  try{
+    const raw = localStorage.getItem(AUTH_KEY);
+    if(!raw) return null;
+    const o = JSON.parse(raw);
+    if(!o || !o.account) return null;
+    // re-validate against the user table so a stale/tampered value cannot grant admin
+    const u = USERS.find(x => x.account === o.account);
+    if(!u) return null;
+    return { account: u.account, role: u.role, label: u.label, at: o.at || Date.now() };
+  }catch(e){ return null; }
+}
+function saveSession(s){
+  try{
+    if(s) localStorage.setItem(AUTH_KEY, JSON.stringify({ account: s.account, at: s.at }));
+    else localStorage.removeItem(AUTH_KEY);
+  }catch(e){}
+}
+function signIn(account, password){
+  const a = String(account || '').trim();
+  const p = String(password || '');
+  const u = USERS.find(x => x.account === a);
+  if(!u || u.password !== p){
+    return { ok: false, error: !u ? '账号不存在' : '密码错误' };
+  }
+  session = { account: u.account, role: u.role, label: u.label, at: Date.now() };
+  saveSession(session);
+  return { ok: true, role: u.role };
+}
+function signOut(){
+  session = null;
+  saveSession(null);
+  showLogin();
+}
+/** 是否可以写入数据。 */
+function canWrite(){ return !!session && session.role === 'admin'; }
+function isAdmin(){ return canWrite(); }
+
+/* ==================================================================
+   3e. sign-in wiring
+   ================================================================== */
+function showLogin(){
+  const box = document.getElementById('loginScreen');
+  if(box) box.classList.remove('off');
+  const acc = document.getElementById('loginAccount');
+  const pwd = document.getElementById('loginPassword');
+  const err = document.getElementById('loginError');
+  if(err) err.textContent = '';
+  if(pwd) pwd.value = '';
+  if(acc) setTimeout(() => acc.focus(), 30);
+}
+function hideLogin(){
+  const box = document.getElementById('loginScreen');
+  if(box) box.classList.add('off');
+}
+function doLogin(){
+  const acc = (document.getElementById('loginAccount') || {}).value || '';
+  const pwd = (document.getElementById('loginPassword') || {}).value || '';
+  const err = document.getElementById('loginError');
+  const r = signIn(acc, pwd);
+  if(!r.ok){
+    if(err) err.textContent = r.error;
+    return;
+  }
+  hideLogin();
+  applyRole();
+  render();
+  // 登录后立刻拉一次共享数据，不用等自动轮询
+  if(SHARED.readyRead){
+    pullShared().then(ok => {
+      setSyncBadge(ok ? (SHARED.token ? 'ok' : 'ro') : (SHARED.error ? 'error' : 'idle'));
+      if(ok && typeof toast === 'function') toast('已同步最新数据');
+      render();
+      // 管理员本机还没有令牌：登录后给出一次输入提示
+      if(!SHARED.token && canWrite()){
+        setSyncBadge('need');
+        setTimeout(() => openTokenDialog(), 300);
+      }
+    });
+  }
+  toast('已登录：' + (session ? session.label : ''));
+}
+function applyRole(){
+  const ro = !canWrite();
+  document.body.classList.toggle('readonly', ro);
+  updateUserRow();
+}
+function updateUserRow(){
+  const host = document.getElementById('userRow');
+  if(!host) return;
+  if(!session){ host.innerHTML = ''; return; }
+  const ro = session.role !== 'admin';
+  host.innerHTML =
+    '<b>' + session.account + '</b>' +
+    '<span class="role-tag' + (ro ? ' viewer' : '') + '">' + session.label + '</span>' +
+    '<button id="btnSignOut">退出</button>';
+  const b = document.getElementById('btnSignOut');
+  if(b) b.onclick = signOut;
+}
+
+document.addEventListener('DOMContentLoaded', () => {});
+document.addEventListener('click', e => {
+  const t = e.target.closest && e.target.closest('#loginBtn');
+  if(t) doLogin();
+});
+document.addEventListener('keydown', e => {
+  if(e.key === 'Enter'){
+    const box = document.getElementById('loginScreen');
+    if(box && !box.classList.contains('off')) doLogin();
+  }
+});
+
+/* ==================================================================
+   3c. shared backend (GitHub Pages + a JSON file in the repo)
+   ------------------------------------------------------------------
+   The page is hosted on GitHub Pages; the data lives in data.json in the
+   same repo, so everyone opening the URL reads one file.
+   Reading needs no credentials at all — anyone with the link sees the same
+   data.  Writing needs a GitHub token, entered once per machine by the
+   admin (left-top prompt) and kept in localStorage only.  It is never
+   written into a file, so it cannot leak through the published site.
+   ================================================================== */
+const SHARED = {
+  ready: false,          // repo + token known, writing is possible
+  readyRead: false,      // repo known, the data file can be read
+  token: '',             // fine-grained PAT (Contents: Read and write), per browser
+  owner: '', repo: '', path: 'data.json', branch: '',
+  sha: null,             // current blob sha (needed for updates)
+  lastSync: 0,
+  error: '',
+  user: '',              // display name shown in the sync record
+};
+
+const TOKEN_KEY = 'core-sales-map-token-v1';
+
+function apiUrl(){
+  return 'https://api.github.com/repos/' + SHARED.owner + '/' + SHARED.repo +
+         '/contents/' + SHARED.path;
+}
+function authHeaders(){
+  return {
+    'Authorization': 'Bearer ' + SHARED.token,
+    'Accept': 'application/vnd.github+json',
+  };
+}
+
+/** Strip whitespace/newlines users often paste along with a token. */
+function cleanToken(t){
+  return String(t || '').replace(/[\s\u200b-\u200d\ufeff]/g, '');
+}
+
+/**
+ * Work out where the repo lives.
+ * Order: shared.json (repo only, no token) -> the page's own URL (user.github.io/repo).
+ */
+async function initShared(){
+  try{
+    const r = await fetch('shared.json?ts=' + Date.now(), { cache: 'no-store' });
+    if(r.ok){
+      const cfg = await r.json();
+      if(cfg && cfg.owner && cfg.repo){
+        SHARED.owner = cfg.owner;
+        SHARED.repo = cfg.repo;
+        SHARED.path = cfg.path || 'data.json';
+        SHARED.branch = cfg.branch || '';
+        SHARED.user = cfg.user || '';
+        // 注意：shared.json 里的 token 字段被有意忽略。
+        // 令牌只保存在各台电脑的浏览器里（管理员登录后点左上角输入一次），
+        // 这样仓库里就没有任何可被公开读取的凭证。
+      }
+    }
+  }catch(e){ /* no shared.json: fall back to the URL below */ }
+
+  // derive owner/repo from https://<user>.github.io/<repo>/
+  if(!SHARED.owner || !SHARED.repo){
+    const m = location.hostname.match(/^([^.]+)\.github\.io$/i);
+    const path = (location.pathname || '/').split('/').filter(Boolean);
+    if(m && path.length){
+      SHARED.owner = m[1];
+      SHARED.repo = path[0];
+    }
+  }
+
+  // 令牌只来自本机浏览器（每台需要写数据的电脑输入一次）
+  try{
+    const saved = localStorage.getItem(TOKEN_KEY);
+    if(saved) SHARED.token = cleanToken(saved);
+  }catch(e){}
+
+  SHARED.readyRead = !!(SHARED.owner && SHARED.repo);
+  SHARED.ready = !!(SHARED.owner && SHARED.repo && SHARED.token);
+  return SHARED.ready;
+}
+
+/** True when owner/repo are known but no token has been entered yet. */
+function needsToken(){
+  return !!(SHARED.owner && SHARED.repo) && !SHARED.token;
+}
+
+/** Save the token from the dialog and start syncing. */
+async function setToken(raw){
+  const t = cleanToken(raw);
+  if(!t){
+    toast('请粘贴 GitHub 令牌');
+    return false;
+  }
+  SHARED.token = t;
+  try{ localStorage.setItem(TOKEN_KEY, t); }catch(e){}
+  SHARED.ready = !!(SHARED.owner && SHARED.repo && SHARED.token);
+  const ok = await pullShared();
+  setSyncBadge(ok ? 'ok' : 'error');
+  render();
+  closeTokenDialog();
+  toast(ok ? '已连接共享数据（这台电脑以后不用再输入）'
+           : ('连接失败：' + (SHARED.error || '未知错误')));
+  // 立刻回写一次，确认这个令牌真的有写权限
+  if(ok && canWrite()) syncShared();
+  return ok;
+}
+
+/** Forget the token on this machine (reading keeps working). */
+function clearToken(){
+  SHARED.token = '';
+  SHARED.ready = false;
+  SHARED.sha = null;
+  try{ localStorage.removeItem(TOKEN_KEY); }catch(e){}
+  setSyncBadge(SHARED.readyRead ? 'ro' : 'idle');
+  toast('已清除本机令牌（查看共享数据不受影响）');
+}
+
+/* ---------- token dialog ---------- */
+function openTokenDialog(){
+  const bg = document.getElementById('tokenModal');
+  if(!bg) return;
+  const where = SHARED.owner && SHARED.repo
+    ? SHARED.owner + '/' + SHARED.repo
+    : '（未识别仓库，请检查是否从 GitHub Pages 网址打开）';
+  const info = document.getElementById('tokenRepo');
+  if(info) info.textContent = where;
+  const err = document.getElementById('tokenErr');
+  if(err) err.textContent = SHARED.error ? ('上次错误：' + SHARED.error) : '';
+  const inp = document.getElementById('tokenInput');
+  if(inp) inp.value = '';
+  bg.classList.add('on');
+  if(inp && inp.focus) setTimeout(() => inp.focus(), 30);
+}
+function closeTokenDialog(){
+  const bg = document.getElementById('tokenModal');
+  if(bg) bg.classList.remove('on');
+}
+
+/* ---------- raw (unauthenticated) reader ---------- */
+function rawDataUrl(){
+  const br = SHARED.branch || 'main';
+  return 'https://raw.githubusercontent.com/' + SHARED.owner + '/' + SHARED.repo +
+         '/' + br + '/' + SHARED.path;
+}
+
+/**
+ * Read the shared data file.
+ * Reads go through the public raw URL, so NO token is needed and every
+ * visitor — admin, viewer, or someone who never logged in — sees the same
+ * data.  The API path is only a fallback for very fresh commits that the
+ * raw CDN has not caught up with.
+ */
+async function pullShared(){
+  if(!SHARED.readyRead) return false;
+  try{
+    let text = null;
+    const raw = await fetch(rawDataUrl() + '?ts=' + Date.now(), { cache: 'no-store' });
+    if(raw.ok){
+      text = await raw.text();
+    }else if(raw.status !== 404){
+      throw new Error('HTTP ' + raw.status);
+    }
+    if(text === null && SHARED.token){
+      // fallback: authenticated API read (also refreshes the sha we need to write)
+      const q = SHARED.branch ? ('?ref=' + encodeURIComponent(SHARED.branch)) : '';
+      const r = await fetch(apiUrl() + q, { headers: authHeaders(), cache: 'no-store' });
+      if(r.status === 404){ SHARED.sha = null; return false; }
+      if(r.status === 401 || r.status === 403){ SHARED.token = ''; SHARED.ready = false; }
+      if(!r.ok) throw new Error('HTTP ' + r.status);
+      const j = await r.json();
+      SHARED.sha = j.sha;
+      const b64 = (j.content || '').replace(/\n/g, '');
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for(let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      text = new TextDecoder('utf-8').decode(bytes);
+    }
+    if(text === null) return false;
+    applyRemote(JSON.parse(text));
+    SHARED.lastSync = Date.now();
+    SHARED.error = '';
+    return true;
+  }catch(e){
+    SHARED.error = String(e.message || e);
+    return false;
+  }
+}
+
+/** Overwrite local state with a remote snapshot. */
+function applyRemote(o){
+  state.sales = (o && o.sales) || {};
+  state.regs = (o && o.regs) || {};
+  state.meta = (o && o.meta) || null;
+  localStore('save');
+}
+
+/** Push the current state to the shared file. */
+async function pushShared(){
+  if(!SHARED.ready) return false;
+  try{
+    const body = JSON.stringify({
+      version: 3, updatedAt: new Date().toISOString(), updatedBy: SHARED.user || undefined,
+      sales: state.sales, regs: state.regs, meta: state.meta,
+    });
+    const enc = new TextEncoder().encode(body);
+    let bin = '';
+    enc.forEach(b => { bin += String.fromCharCode(b); });
+    // writing needs the file sha; look it up when we have not read it yet
+    if(!SHARED.sha){
+      try{
+        const q = SHARED.branch ? ('?ref=' + encodeURIComponent(SHARED.branch)) : '';
+        const head = await fetch(apiUrl() + q, { headers: authHeaders(), cache: 'no-store' });
+        if(head.ok){
+          const hj = await head.json();
+          SHARED.sha = hj.sha || null;
+        }
+      }catch(e){ /* a missing file simply gets created */ }
+    }
+    const payload = {
+      message: 'update sales data ' + new Date().toISOString(),
+      content: btoa(bin),
+      ...(SHARED.sha ? { sha: SHARED.sha } : {}),
+      ...(SHARED.branch ? { branch: SHARED.branch } : {}),
+    };
+    const r = await fetch(apiUrl(), {
+      method: 'PUT',
+      headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders()),
+      body: JSON.stringify(payload),
+    });
+    if(!r.ok){
+      const t = await r.text();
+      if(r.status === 401 || r.status === 403){
+        SHARED.token = '';
+        SHARED.ready = false;
+        try{ localStorage.removeItem(TOKEN_KEY); }catch(e){}
+      }
+      throw new Error('HTTP ' + r.status + ' ' + t.slice(0, 120));
+    }
+    const j = await r.json();
+    SHARED.sha = (j && j.content && j.content.sha) || SHARED.sha;
+    SHARED.lastSync = Date.now();
+    SHARED.error = '';
+    return true;
+  }catch(e){
+    SHARED.error = String(e.message || e);
+    return false;
+  }
+}
+
+/* ---------- connection diagnostics (never prints the whole token) ---------- */
+async function diagnoseShared(){
+  const out = [];
+  out.push('配置文件 shared.json：' +
+    ((SHARED.owner && SHARED.repo) ? '已识别仓库' : '未找到 / 未配置'));
+  if(!SHARED.owner || !SHARED.repo){
+    out.push('请确认仓库根目录有 shared.json，内容为 {"owner":"…","repo":"…"}');
+    return out.join('\n');
+  }
+  out.push('仓库：' + SHARED.owner + '/' + SHARED.repo + ' → ' + SHARED.path);
+
+  const t = SHARED.token || '';
+  if(!t){
+    out.push('本机令牌：未输入（查看数据不需要令牌；修改数据时点左上角提示输入一次）');
+  }else{
+    const looksOk = /^github_pat_[A-Za-z0-9_]+$/.test(t);
+    out.push('本机令牌：长度 ' + t.length + '，首 ' + t.slice(0, 14) + '…，尾 …' + t.slice(-4));
+    out.push('令牌字符集：' + (looksOk ? '正常' : '异常（含空格/换行/中文等）'));
+    try{
+      const r = await fetch('https://api.github.com/user', { headers: authHeaders() });
+      if(r.ok){
+        const u = await r.json();
+        out.push('令牌身份：' + (u.login || '未知') + '（GitHub 认可这个令牌）');
+      }else{
+        out.push('令牌身份：被拒绝，HTTP ' + r.status +
+          (r.status === 401 ? '（令牌无效或已过期，请重新生成）' : ''));
+      }
+    }catch(e){
+      out.push('令牌身份：网络请求失败 ' + (e.message || e));
+    }
+  }
+
+  // reading needs no token at all
+  try{
+    const r = await fetch(rawDataUrl() + '?ts=' + Date.now(), { cache: 'no-store' });
+    out.push('查看数据文件（无需令牌）：HTTP ' + r.status +
+      (r.status === 404 ? '（文件还不存在，正常）' : ''));
+  }catch(e){
+    out.push('查看数据文件：失败 ' + (e.message || e));
+  }
+
+  if(t){
+    try{
+      const q = SHARED.branch ? ('?ref=' + encodeURIComponent(SHARED.branch)) : '';
+      const r = await fetch(apiUrl() + q, { headers: authHeaders(), cache: 'no-store' });
+      out.push('写入权限检查：HTTP ' + r.status);
+      if(r.ok){
+        const j = await r.json();
+        SHARED.sha = j.sha;
+        out.push('文件版本：' + j.sha.slice(0, 8));
+      }
+    }catch(e){
+      out.push('写入权限检查：失败 ' + (e.message || e));
+    }
+  }
+  return out.join('\n');
+}
 
 /* ==================================================================
    10c. downloadable templates
@@ -3030,22 +3183,25 @@ function templateUpdateRows(kind, iso){
     });
   }
   const rows = [];
-  const bucket = state.sales[iso] || {};
-  for(const [key, rec] of Object.entries(bucket)){
-    const sp = splitKey(key);
-    const prod = PRODUCT_BY_ID[sp.pid];
+  const seenPids = new Set();
+  for(const k of Object.keys(state.sales[iso] || {})) {
+    const pid = splitKey(k).pid;
+    if(seenPids.has(pid)) continue;
+    seenPids.add(pid);
+    const prod = PRODUCT_BY_ID[pid];
     if(!prod) continue;
-    rows.push([bucketName(iso), prod.name, sp.y === 'all' ? '' : sp.y, (+rec.v || 0)]);
-  }
-  // keep a full 13-product skeleton so new products/years can be added too
-  for(const p of PRODUCTS){
     for(const y of YEARS){
-      if(!rows.some(r => r[1] === p.name && String(r[2]) === String(y))){
-        rows.push([bucketName(iso), p.name, y, '']);
-      }
+      const has = (state.sales[iso] || {})[rowKey(pid, y)];
+      if(has) rows.push([bucketName(iso), prod.name, y, valueInYear(pid, iso, y)]);
     }
   }
-  rows.sort((a, b) => a[1].localeCompare(b[1]) || String(a[2]).localeCompare(String(b[2])));
+  // keep a full 13-product skeleton so new products can be added too
+  for(const p of PRODUCTS){
+    if(!rows.some(r => r[1] === p.name)) rows.push([bucketName(iso), p.name, PREV_YEAR, '']);
+    if(!rows.some(r => r[1] === p.name && String(r[2]) === CURRENT_YEAR)) {
+      rows.push([bucketName(iso), p.name, CURRENT_YEAR, '']);
+    }
+  }
   return rows;
 }
 
@@ -3065,19 +3221,6 @@ function downloadCsv(filename, head, rows, note){
   a.download = filename;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
-}
-
-
-/** Keep the template bar in sync with the dialog that is open. */
-function syncTemplateBar(){
-  const kind = currentTemplateKind();
-  const label = kind === 'regs' ? '注册信息模板'
-              : kind === 'allData' ? '全量数据模板' : '销量模板';
-  const el2 = document.getElementById('tmplNote');
-  if(el2){
-    const iso = state.focus;
-    el2.textContent = label + ' · ' + (iso ? bucketName(iso) : '全部国家');
-  }
 }
 
 /** Build and download one of the two templates. */
@@ -3198,7 +3341,6 @@ function openAllData(){
   rep.innerHTML = h;
   document.getElementById('footHint').textContent = '共 ' + rows.length + ' 条记录';
   pending = { kind: 'allData' };
-  syncTemplateBar();
   document.getElementById('btnApply').disabled = false;
 
   if(rep.querySelectorAll){
@@ -3220,9 +3362,6 @@ function openAllData(){
   }
   modal.classList.add('on');
 }
-
-/** Open the file picker while the all-data dialog is showing. */
-function chooseFileForAllData(){ pendingKind = 'batch'; fileInput.click(); }
 
 /** Apply edits made in the all-data editor. */
 function saveAllData(){
@@ -3288,157 +3427,6 @@ function deleteAllDataRow(tr){
   toast('已删除一条记录');
 }
 
-/* ---------- export / clear (available from the country page card) ---------- */
-function exportAll(){
-  if(!hasData() && !hasRegs()) return toast('还没有可导出的数据');
-  const rows = [], regs = [];
-  for(const [iso, bucket] of Object.entries(state.sales)){
-    for(const [k, r] of Object.entries(bucket || {})){
-      const s = splitKey(k);
-      rows.push({国家: iso, 产品: (PRODUCT_BY_ID[s.pid] || {name: s.pid}).name,
-                 年份: s.y === 'all' ? '' : s.y, 销量: r.v || 0});
-    }
-  }
-  for(const [iso, m] of Object.entries(state.regs)){
-    for(const [pid, r] of Object.entries(m || {})){
-      regs.push({国家: iso, 产品: (PRODUCT_BY_ID[pid] || {name: pid}).name,
-                 注册证: (r && r.s) || '', 证书编号: (r && r.no) || '', 有效期: (r && r.exp) || ''});
-    }
-  }
-  const blob = new Blob([JSON.stringify({version: 3, exportedAt: new Date().toISOString(), rows, regs}, null, 2)],
-    {type: 'application/json'});
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = '核心产品全球销售-数据快照.json';
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
-  toast('已导出 ' + rows.length + ' 条销量 + ' + regs.length + ' 条注册信息');
-}
-/** Clear one country only (called from the country page). */
-function clearCountry(iso){
-  if(!iso) return;
-  const bucket = state.sales[iso] || {};
-  const has = Object.keys(bucket).length || Object.keys(state.regs[iso] || {}).length;
-  if(!has) return toast(bucketName(iso) + '还没有数据');
-  if(!confirm('确定清除「' + CN[iso].cn + '」的销量与注册信息？\n其他国家的数据不受影响。')) return;
-  delete state.sales[iso];
-  delete state.regs[iso];
-  saveState(); render(); toast('已清除 ' + bucketName(iso) + ' 的数据');
-}
-
-document.addEventListener('click', e => {
-  const t = e.target.closest && e.target.closest('[data-act]');
-  if(!t) return;
-  const act = t.getAttribute('data-act');
-  if(act === 'export') exportAll();
-  if(act === 'clearCountry') clearCountry(state.focus);
-});
-
-/* ---------- hover / zoom on the map ---------- */
-const tip = document.getElementById('tip');
-let drag = null;
-function onHover(e, iso){
-  const active = activeProducts();
-  const cur = currentProduct();
-  const c = CN[iso];
-  if(!c) return;
-  const items = active.map(pid => ({
-    pid, v: valueOf(pid, iso), sold: productCountries(pid).includes(iso),
-    name: (PRODUCT_BY_ID[pid] || {}).name || pid,
-  })).filter(x => x.sold);
-  let html = '<b>' + esc(c.cn) + '</b><div class="sub">' + esc(c.en) + ' · ' + esc(regionOf(iso)) + '</div>';
-  if(items.length){
-    html += items.slice(0, 6).map(it =>
-      '<div class="val"><span>' + esc(it.name) + '</span><b>' + (it.v ? fmt(it.v) : '有销售') + '</b></div>').join('');
-    html += '<div class="sub" style="margin-top:4px">点击进入「' + esc(c.cn) + '」录入/查看</div>';
-  }else{
-    const total = PRODUCTS.reduce((s, p) => s + valueOf(p.id, iso), 0);
-    html += '<div class="val"><span>该国合计</span><b>' + (total ? fmt(total) : '暂无销量') + '</b></div>' +
-      '<div class="sub" style="margin-top:4px">点击进入「' + esc(c.cn) + '」录入数据</div>';
-  }
-  tip.innerHTML = html;
-  const r = svg.getBoundingClientRect();
-  tip.style.left = Math.min(e.clientX - r.left + 16, r.width - 210) + 'px';
-  tip.style.top = Math.max(8, e.clientY - r.top - 10) + 'px';
-  tip.classList.add('on');
-}
-function onLeave(){ tip.classList.remove('on'); }
-
-svg.addEventListener('pointerdown', e => {
-  drag = {x: e.clientX, y: e.clientY, ox: state.zoom.x, oy: state.zoom.y, moved: false};
-  svg.classList.add('dragging');
-  if(svg.setPointerCapture) svg.setPointerCapture(e.pointerId);
-});
-svg.addEventListener('pointermove', e => {
-  if(!drag) return;
-  const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
-  if(Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true;
-  const r = svg.getBoundingClientRect();
-  state.zoom.x = drag.ox + dx * (MAP_W / r.width);
-  state.zoom.y = drag.oy + dy * (MAP_H / r.height);
-  applyZoom();
-});
-svg.addEventListener('pointerup', () => { drag = null; svg.classList.remove('dragging'); });
-svg.addEventListener('pointercancel', () => { drag = null; svg.classList.remove('dragging'); });
-svg.addEventListener('wheel', e => {
-  e.preventDefault();
-  const r = svg.getBoundingClientRect();
-  const mx = (e.clientX - r.left) / r.width * MAP_W;
-  const my = (e.clientY - r.top) / r.height * MAP_H;
-  zoomAt(mx, my, e.deltaY < 0 ? 1.18 : 1 / 1.18);
-}, {passive: false});
-function zoomAt(mx, my, f){
-  const z = state.zoom;
-  const k2 = Math.max(1, Math.min(8, z.k * f));
-  const cx = MAP_W / 2, cy = MAP_H / 2;
-  const px = (mx - (cx - z.k * cx + z.x)) / z.k;
-  const py = (my - (cy - z.k * cy + z.y)) / z.k;
-  z.k = k2;
-  z.x = mx - k2 * px - (cx - k2 * cx);
-  z.y = my - k2 * py - (cy - k2 * cy);
-  if(k2 === 1){ z.x = 0; z.y = 0; }
-  applyZoom();
-}
-document.getElementById('zoomIn').onclick = () => zoomAt(MAP_W / 2, MAP_H / 2, 1.3);
-document.getElementById('zoomOut').onclick = () => zoomAt(MAP_W / 2, MAP_H / 2, 1 / 1.3);
-document.getElementById('zoomReset').onclick = () => { state.zoom = {k: 1, x: 0, y: 0}; applyZoom(); };
-document.addEventListener('keydown', e => { if(e.key === 'Escape' && state.focus) exitCountry(); });
-
-/* ---------- product mode chips ---------- */
-document.querySelectorAll('.chip[data-mode]').forEach(b => {
-  b.addEventListener('click', () => {
-    state.mode = b.getAttribute('data-mode');
-    document.querySelectorAll('.chip[data-mode]').forEach(x => x.classList.toggle('on', x === b));
-    if(state.mode === 'single' && state.sel.size > 1){
-      const last = [...state.sel].pop();
-      state.sel = new Set([last]);
-    }
-    saveState(); render();
-  });
-});
-
-/* ---------- token dialog wiring ---------- */
-document.addEventListener('click', e => {
-  const t = e.target.closest && e.target.closest('[data-token-close]');
-  if(t) closeTokenDialog();
-});
-document.addEventListener('click', e => {
-  const badge = e.target.closest && e.target.closest('#syncBadge');
-  if(badge && (needsToken() || !SHARED.token)) openTokenDialog();
-});
-document.addEventListener('click', e => {
-  const save = e.target.closest && e.target.closest('#tokenSave');
-  if(!save) return;
-  const inp = document.getElementById('tokenInput');
-  setToken(inp ? inp.value : '');
-});
-document.addEventListener('keydown', e => {
-  if(e.key === 'Enter'){
-    const inp = document.getElementById('tokenInput');
-    if(inp && document.activeElement === inp) setToken(inp.value);
-  }
-});
-
 /* ==================================================================
    11. boot
    ================================================================== */
@@ -3447,7 +3435,7 @@ let autoTimer = null;
 /** Poll the shared file so other people's changes show up without a manual refresh. */
 function startAutoSync(){
   if(autoTimer) return;
-  if(!SHARED.owner || !SHARED.repo) return;
+  if(!(SHARED.owner && SHARED.repo)) return;
   autoTimer = setInterval(async () => {
     if(document.hidden) return;                       // skip when the tab is in the background
     if(syncing) return;                               // do not fight with an in-flight save
@@ -3459,9 +3447,32 @@ function startAutoSync(){
       render();
       if(typeof toast === 'function') toast('已同步其他人的修改');
     }
-    setSyncBadge('ok');
+    setSyncBadge(SHARED.token ? 'ok' : 'ro');
   }, 20000);                                           // every 20 seconds
 }
+
+window.__SALES_MAP__ = {
+  resolveCountry, resolveProduct, parseRows, parseJson, resolveYear, resolveRegStatus,
+  state, PRODUCTS, CN, MASTER, REGIONS, YEARS,
+  productCountries, valueOf, valueInYear, countryTotal, countryRanking, chartModel,
+  rankingRows, countriesWithSales, bucketName, isSynth, SYNTH_ISO, onMap,
+  isTarget, targetRegions, TARGET_REGIONS,
+  allUploadedRows, openAllData, saveAllData, deleteAllDataRow,
+  downloadTemplate, templateSchema, templateUpdateRows, currentTemplateKind,
+  SHARED, initShared, pullShared, pushShared, applyRemote, syncShared, diagnoseShared,
+  setToken, clearToken, needsToken, openTokenDialog, closeTokenDialog, cleanToken, TOKEN_KEY,
+  USERS, signIn, canWrite, isAdmin, loadSession, doLogin, applyRole, showLogin, hideLogin,
+  getSession: () => session,
+  regStatus, regOf, regionOf, isRegistered, rowKey, splitKey,
+  enterCountry, exitCountry, render, filterToCountry, migrateOld,
+  setSales(s){ state.sales = s; render(); },
+  setRegs(r){ state.regs = r; render(); },
+  reset(){
+    state.sales = {}; state.regs = {}; state.sel.clear(); state.focus = null;
+    state.year = 'all'; state.chartMode = 'product'; state.mode = 'single';
+    state.zoom = {k: 1, x: 0, y: 0};
+  },
+};
 
 async function boot(){
   session = loadSession();
@@ -3482,14 +3493,14 @@ async function boot(){
   document.querySelectorAll('.chip[data-mode]').forEach(x =>
     x.classList.toggle('on', x.getAttribute('data-mode') === state.mode));
   render();
-  // everyone pulls the shared data (no token needed to read)
-  if(SHARED.owner && SHARED.repo){
+  // everyone pulls the shared data — reading needs no token at all
+  if(SHARED.readyRead){
     const ok = await pullShared();
     if(ok){
-      setSyncBadge('ok');
+      setSyncBadge(SHARED.token ? 'ok' : 'ro');
       render();
     }else if(!SHARED.token && canWrite()){
-      setSyncBadge('need');     // admin without a token: prompt for one
+      setSyncBadge(SHARED.error ? 'error' : 'need');   // admin without a token: prompt for one
     }else{
       setSyncBadge(SHARED.error ? 'error' : 'idle');
     }
@@ -3498,32 +3509,13 @@ async function boot(){
   }
   applyRole();
   if(!session) showLogin();
+  // an admin who has not entered a token on this machine gets the prompt once
+  if(!SHARED.token && canWrite()){
+    setTimeout(() => { if(!SHARED.token && canWrite()) openTokenDialog(); }, 500);
+  }
   startAutoSync();
 }
 boot();
-
-window.__SALES_MAP__ = {
-  resolveCountry, resolveProduct, parseRows, parseJson, resolveYear, resolveRegStatus,
-  state, PRODUCTS, CN, MASTER, REGIONS, YEARS,
-  productCountries, valueOf, valueInYear, countryTotal, countryRanking, chartModel,
-  rankingRows, countriesWithSales, bucketName, isSynth, SYNTH_ISO, onMap,
-  isTarget, targetRegions, TARGET_REGIONS,
-  allUploadedRows, openAllData, saveAllData, deleteAllDataRow,
-  downloadTemplate, templateSchema, templateUpdateRows, currentTemplateKind,
-  SHARED, initShared, pullShared, pushShared, applyRemote, syncShared, diagnoseShared,
-  setToken, clearToken, needsToken, openTokenDialog, closeTokenDialog, cleanToken, TOKEN_KEY,
-  USERS, signIn, signOut, canWrite, isAdmin, loadSession, doLogin, applyRole,
-  getSession: () => session,
-  regStatus, regOf, regionOf, isRegistered, rowKey, splitKey,
-  enterCountry, exitCountry, render, filterToCountry, migrateOld,
-  setSales(s){ state.sales = s; render(); },
-  setRegs(r){ state.regs = r; render(); },
-  reset(){
-    state.sales = {}; state.regs = {}; state.sel.clear(); state.focus = null;
-    state.year = 'all'; state.chartMode = 'product'; state.mode = 'single';
-    state.zoom = {k: 1, x: 0, y: 0};
-  },
-};
 
 })();
 </script>
