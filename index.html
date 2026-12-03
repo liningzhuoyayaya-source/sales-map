@@ -1057,11 +1057,14 @@ async function initShared(){
     }
   }
 
-  // the token is per browser, never from the site
-  try{
-    const saved = localStorage.getItem(TOKEN_KEY);
-    if(saved) SHARED.token = cleanToken(saved);
-  }catch(e){}
+  // 令牌统一由 shared.json 提供（团队共用）；
+  // 只有在配置文件里没有令牌时，才使用本机保存的那个
+  if(!SHARED.token){
+    try{
+      const saved = localStorage.getItem(TOKEN_KEY);
+      if(saved) SHARED.token = cleanToken(saved);
+    }catch(e){}
+  }
 
   SHARED.ready = !!(SHARED.owner && SHARED.repo && SHARED.token);
   return SHARED.ready;
@@ -1069,6 +1072,7 @@ async function initShared(){
 
 /** True when owner/repo are known but no token has been entered yet. */
 function needsToken(){
+  // with a team token in shared.json nobody has to type one
   return !!(SHARED.owner && SHARED.repo) && !SHARED.token;
 }
 
@@ -1326,6 +1330,14 @@ function doLogin(){
   hideLogin();
   applyRole();
   render();
+  // 登录后立刻拉一次共享数据，不用等自动轮询
+  if(SHARED.owner && SHARED.repo){
+    pullShared().then(ok => {
+      setSyncBadge(ok ? 'ok' : (SHARED.error ? 'error' : 'idle'));
+      if(ok && typeof toast === 'function') toast('已同步最新数据');
+      render();
+    });
+  }
   toast('已登录：' + (session ? session.label : ''));
 }
 function applyRole(){
