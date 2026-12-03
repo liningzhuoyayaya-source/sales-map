@@ -1593,26 +1593,36 @@ function enterCountry(iso){
   if(!isTarget(iso)) return;
   if(!isSynth(iso) && !CN[iso]) return;
   state.focus = iso;
-  document.getElementById('mapView').style.display = 'none';
-  document.getElementById('chartView').style.display = 'flex';
+  const mv = document.getElementById('mapView');
+  if(mv) mv.style.display = 'none';
+  const cv = document.getElementById('chartView');
+  if(cv) cv.style.display = 'flex';
   const c = isSynth(iso) ? SYNTH : CN[iso];
   const crumbs = document.getElementById('crumbBar');
-  crumbs.classList.add('on');
-  crumbs.innerHTML = '<button class="crumb-back" id="crumbBack">← 返回世界地图</button>' +
-    '<span class="crumb-sep">/</span><b>' + esc(c.cn) + '</b>' +
-    (isSynth(iso)
-      ? '<span class="crumb-tag">不在地图上</span>'
-      : '<span class="crumb-tag">' + esc(regionOf(iso)) + '</span>') +
-    '<span class="crumb-tag">' + esc(c.en || '') + '</span>';
-  document.getElementById('crumbBack').addEventListener('click', exitCountry);
+  if(crumbs){
+    crumbs.classList.add('on');
+    crumbs.innerHTML = '<button class="crumb-back" id="crumbBack">← 返回世界地图</button>' +
+      '<span class="crumb-sep">/</span><b>' + esc(c.cn) + '</b>' +
+      (isSynth(iso)
+        ? '<span class="crumb-tag">不在地图上</span>'
+        : '<span class="crumb-tag">' + esc(regionOf(iso)) + '</span>') +
+      '<span class="crumb-tag">' + esc(c.en || '') + '</span>';
+    const back = document.getElementById('crumbBack');
+    if(back) back.addEventListener('click', exitCountry);
+  }
   render();
 }
 function exitCountry(){
   state.focus = null;
-  document.getElementById('mapView').style.display = '';
-  document.getElementById('chartView').style.display = 'none';
-  document.getElementById('crumbBar').classList.remove('on');
-  document.getElementById('crumbBar').innerHTML = '';
+  const mv = document.getElementById('mapView');
+  if(mv) mv.style.display = '';
+  const cv = document.getElementById('chartView');
+  if(cv) cv.style.display = 'none';
+  const cb = document.getElementById('crumbBar');
+  if(cb){
+    cb.classList.remove('on');
+    cb.innerHTML = '';
+  }
   render();
 }
 
@@ -1667,7 +1677,8 @@ function renderLeft(){
     });
   });
 
-  document.getElementById('sideTools').style.display = state.focus ? 'none' : '';
+  const st = document.getElementById('sideTools');
+  if(st) st.style.display = state.focus ? 'none' : '';
   document.getElementById('sideFoot').innerHTML = state.focus
     ? '<span>' + bucketName(state.focus) + '：' + PRODUCTS.filter(p => isRegistered(state.focus, p.id)).length +
       '/13 已注册</span>'
@@ -2248,7 +2259,7 @@ function parseJson(obj, source){
 }
 
 
-﻿/* ==================================================================
+/* ==================================================================
    10. uploads — country page is the only place data is entered
    ------------------------------------------------------------------
    Sales : country = the current page (must match, otherwise rejected)
@@ -2567,8 +2578,11 @@ document.getElementById('btnApply').onclick = () => {
   originalApply();
 };
 
-/* ---------- export / clear (world view only) ---------- */
-document.getElementById('btnExport').onclick = () => {
+/* ---------- export / clear (world view only) ----------
+   这些按钮在左侧工具栏中已被移除；元素不存在时直接跳过，
+   否则在顶层赋值 .onclick 会抛错并中断后面所有代码（包括登录绑定）。 */
+const btnExport = document.getElementById('btnExport');
+if(btnExport) btnExport.onclick = () => {
   if(!hasData() && !hasRegs()) return toast('还没有可导出的数据');
   const rows = [], regs = [];
   for(const [iso, bucket] of Object.entries(state.sales)){
@@ -2593,8 +2607,10 @@ document.getElementById('btnExport').onclick = () => {
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
   toast('已导出 ' + rows.length + ' 条销量 + ' + regs.length + ' 条注册信息');
 };
-document.getElementById('btnBulk').onclick = () => openUpload('batch');
-document.getElementById('btnClear').onclick = () => {
+const btnBulk = document.getElementById('btnBulk');
+if(btnBulk) btnBulk.onclick = () => openUpload('batch');
+const btnClear = document.getElementById('btnClear');
+if(btnClear) btnClear.onclick = () => {
   if(!hasData() && !hasRegs()) return;
   if(!confirm('确定清除全部数据？（销量与注册信息，可从导出文件恢复）')) return;
   state.sales = {}; state.regs = {}; state.meta = null; state.sel.clear();
