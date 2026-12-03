@@ -965,18 +965,40 @@ function saveState(){
   }
 }
 
-let syncing = false, syncTimer = null;
+let syncing = false, syncTimer = null, syncWatchdog = null;
+const SYNC_LIMIT = 20000;            // 一次上传最多等 20 秒
+
 /** Debounced upload, so rapid edits produce one commit. */
 function syncShared(){
-  if(!SHARED.ready || syncing) return;
+  if(!SHARED.ready) return;
+  if(syncing) return;
   clearTimeout(syncTimer);
   syncTimer = setTimeout(async () => {
+    if(syncing) return;
     syncing = true;
     setSyncBadge('saving');
-    const ok = await pushShared();
+    // 看门狗：无论 pushShared 卡在哪里，到点都会解除"同步中"并把状态置为失败，
+    // 这样后续保存不会被 syncing=true 永久挡住。
+    clearTimeout(syncWatchdog);
+    syncWatchdog = setTimeout(() => {
+      if(!syncing) return;
+      syncing = false;
+      SHARED.error = SHARED.error || '上传超时';
+      setSyncBadge('error');
+      toast('同步超时，请检查网络后重试');
+    }, SYNC_LIMIT);
+    let ok = false;
+    try{
+      ok = await pushShared();
+    }catch(e){
+      SHARED.error = String((e && e.message) || e);
+      ok = false;
+    }
+    clearTimeout(syncWatchdog);
+    if(!syncing) return;             // 看门狗已经处理过了
     syncing = false;
     setSyncBadge(ok ? 'ok' : 'error');
-    if(!ok){ toast('保存到共享数据失败：' + SHARED.error); }
+    if(!ok) toast('保存到共享数据失败：' + SHARED.error);
   }, 700);
 }
 
@@ -2907,12 +2929,40 @@ function cleanToken(t){
 }
 
 /**
+ * fetch() with a hard timeout.
+ * The browser's fetch has NO timeout: if the network stalls (GitHub is often
+ * slow or unreachable from mainland China) the promise never settles and the
+ * UI hangs forever on the "同步中…" state.  Every network call in this file
+ * goes through this wrapper so that can never happen.
+ */
+function fetchT(url, init, ms){
+  const limit = ms || 10000;
+  let timer = null;
+  const ctrl = (typeof AbortController === 'function') ? new AbortController() : null;
+  const opts = Object.assign({}, init || {});
+  if(ctrl) opts.signal = ctrl.signal;
+
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      try{ if(ctrl) ctrl.abort(); }catch(e){}
+      reject(new Error('请求超时（' + Math.round(limit / 1000) + ' 秒）'));
+    }, limit);
+  });
+  const req = fetch(url, opts).catch(e => {
+    // an aborted request surfaces as AbortError: report it as a timeout
+    if(e && (e.name === 'AbortError')) throw new Error('请求超时（' + Math.round(limit / 1000) + ' 秒）');
+    throw e;
+  });
+  return Promise.race([req, timeout]).finally(() => { if(timer) clearTimeout(timer); });
+}
+
+/**
  * Work out where the repo lives.
  * Order: shared.json (repo only, no token) -> the page's own URL (user.github.io/repo).
  */
 async function initShared(){
   try{
-    const r = await fetch('shared.json?ts=' + Date.now(), { cache: 'no-store' });
+    const r = await fetchT('shared.json?ts=' + Date.now(), { cache: 'no-store' }, 6000);
     if(r.ok){
       const cfg = await r.json();
       if(cfg && cfg.owner && cfg.repo){
@@ -2954,24 +3004,55 @@ function needsToken(){
   return !!(SHARED.owner && SHARED.repo) && !SHARED.token;
 }
 
-/** Save the token from the dialog and start syncing. */
+/**
+ * Save the token from the dialog.
+ * Everything the user sees happens FIRST (dialog closes, badge updates), then
+ * the network check runs in the background — a slow GitHub can never leave the
+ * dialog frozen on "点击后没反应".
+ */
 async function setToken(raw){
   const t = cleanToken(raw);
   if(!t){
     toast('请粘贴 GitHub 令牌');
     return false;
   }
+  if(t.length < 20){
+    const err = document.getElementById('tokenErr');
+    if(err) err.textContent = '这段内容太短，不像 GitHub 令牌（应以 github_pat_ 开头）';
+    return false;
+  }
   SHARED.token = t;
   try{ localStorage.setItem(TOKEN_KEY, t); }catch(e){}
-  SHARED.ready = !!(SHARED.owner && SHARED.repo && SHARED.token);
-  const ok = await pullShared();
-  setSyncBadge(ok ? 'ok' : 'error');
-  render();
+  SHARED.ready = !!(SHARED.owner && SHARED.repo);
+  SHARED.sha = null;
+
+  // ---- immediate feedback, no network involved ----
   closeTokenDialog();
-  toast(ok ? '已连接共享数据（这台电脑以后不用再输入）'
-           : ('连接失败：' + (SHARED.error || '未知错误')));
-  // 立刻回写一次，确认这个令牌真的有写权限
-  if(ok && canWrite()) syncShared();
+  toast('令牌已保存，正在验证…');
+  setSyncBadge('saving');
+  render();
+
+  // ---- background verification ----
+  let ok = false;
+  try{
+    ok = await pullShared(10000);
+  }catch(e){
+    ok = false;
+  }
+  if(ok){
+    setSyncBadge('ok');
+    toast('已连接共享数据（这台电脑以后不用再输入）');
+    if(canWrite()) syncShared();
+  }else{
+    setSyncBadge('error');
+    const msg = SHARED.error || '未知错误';
+    toast('读取数据失败：' + msg);
+    // 只有明确是权限问题时才清掉令牌，网络超时不清
+    if(/4(01|03)/.test(msg)){
+      clearToken();
+      toast('令牌无效或无权限，请重新生成');
+    }
+  }
   return ok;
 }
 
@@ -3048,7 +3129,7 @@ async function pullShared(timeoutMs){
 /** The actual fetch+parse, factored out so pullShared() can time it out. */
 async function readShared(){
   let text = null;
-  const raw = await fetch(rawDataUrl() + '?ts=' + Date.now(), { cache: 'no-store' });
+  const raw = await fetchT(rawDataUrl() + '?ts=' + Date.now(), { cache: 'no-store' }, 10000);
   if(raw.ok){
     text = await raw.text();
   }else if(raw.status !== 404){
@@ -3057,7 +3138,7 @@ async function readShared(){
   if(text === null && SHARED.token){
     // fallback: authenticated API read (also refreshes the sha we need to write)
     const q = SHARED.branch ? ('?ref=' + encodeURIComponent(SHARED.branch)) : '';
-    const r = await fetch(apiUrl() + q, { headers: authHeaders(), cache: 'no-store' });
+    const r = await fetchT(apiUrl() + q, { headers: authHeaders(), cache: 'no-store' }, 10000);
     if(r.status === 404){ SHARED.sha = null; return false; }
     if(r.status === 401 || r.status === 403){ SHARED.token = ''; SHARED.ready = false; }
     if(!r.ok) throw new Error('HTTP ' + r.status);
@@ -3099,7 +3180,7 @@ async function pushShared(){
     if(!SHARED.sha){
       try{
         const q = SHARED.branch ? ('?ref=' + encodeURIComponent(SHARED.branch)) : '';
-        const head = await fetch(apiUrl() + q, { headers: authHeaders(), cache: 'no-store' });
+        const head = await fetchT(apiUrl() + q, { headers: authHeaders(), cache: 'no-store' }, 10000);
         if(head.ok){
           const hj = await head.json();
           SHARED.sha = hj.sha || null;
@@ -3112,11 +3193,11 @@ async function pushShared(){
       ...(SHARED.sha ? { sha: SHARED.sha } : {}),
       ...(SHARED.branch ? { branch: SHARED.branch } : {}),
     };
-    const r = await fetch(apiUrl(), {
+    const r = await fetchT(apiUrl(), {
       method: 'PUT',
       headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders()),
       body: JSON.stringify(payload),
-    });
+    }, 15000);
     if(!r.ok){
       const t = await r.text();
       if(r.status === 401 || r.status === 403){
@@ -3156,7 +3237,7 @@ async function diagnoseShared(){
     out.push('本机令牌：长度 ' + t.length + '，首 ' + t.slice(0, 14) + '…，尾 …' + t.slice(-4));
     out.push('令牌字符集：' + (looksOk ? '正常' : '异常（含空格/换行/中文等）'));
     try{
-      const r = await fetch('https://api.github.com/user', { headers: authHeaders() });
+      const r = await fetchT('https://api.github.com/user', { headers: authHeaders() }, 8000);
       if(r.ok){
         const u = await r.json();
         out.push('令牌身份：' + (u.login || '未知') + '（GitHub 认可这个令牌）');
@@ -3171,7 +3252,7 @@ async function diagnoseShared(){
 
   // reading needs no token at all
   try{
-    const r = await fetch(rawDataUrl() + '?ts=' + Date.now(), { cache: 'no-store' });
+    const r = await fetchT(rawDataUrl() + '?ts=' + Date.now(), { cache: 'no-store' }, 8000);
     out.push('查看数据文件（无需令牌）：HTTP ' + r.status +
       (r.status === 404 ? '（文件还不存在，正常）' : ''));
   }catch(e){
@@ -3181,7 +3262,7 @@ async function diagnoseShared(){
   if(t){
     try{
       const q = SHARED.branch ? ('?ref=' + encodeURIComponent(SHARED.branch)) : '';
-      const r = await fetch(apiUrl() + q, { headers: authHeaders(), cache: 'no-store' });
+      const r = await fetchT(apiUrl() + q, { headers: authHeaders(), cache: 'no-store' }, 10000);
       out.push('写入权限检查：HTTP ' + r.status);
       if(r.ok){
         const j = await r.json();
