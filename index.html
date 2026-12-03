@@ -2902,7 +2902,8 @@ document.addEventListener('keydown', e => {
 const SHARED = {
   ready: false,          // repo + token known, writing is possible
   readyRead: false,      // repo known, the data file can be read
-  token: '',             // fine-grained PAT (Contents: Read and write), per browser
+  token: '',             // fine-grained PAT (Contents: Read and write)
+  tokenFromConfig: false, // true when the token came from shared.json
   owner: '', repo: '', path: 'data.json', branch: '',
   sha: null,             // current blob sha (needed for updates)
   lastSync: 0,
@@ -2957,10 +2958,13 @@ function fetchT(url, init, ms){
 }
 
 /**
- * Work out where the repo lives.
- * Order: shared.json (repo only, no token) -> the page's own URL (user.github.io/repo).
+ * Work out where the repo lives and which token to use.
+ * Order: shared.json (owner/repo + token) -> the page's own URL (user.github.io/repo).
+ * A token previously saved in this browser wins over the one in shared.json,
+ * so a machine can still override the team default.
  */
 async function initShared(){
+  let cfgToken = '';
   try{
     const r = await fetchT('shared.json?ts=' + Date.now(), { cache: 'no-store' }, 6000);
     if(r.ok){
@@ -2971,9 +2975,8 @@ async function initShared(){
         SHARED.path = cfg.path || 'data.json';
         SHARED.branch = cfg.branch || '';
         SHARED.user = cfg.user || '';
-        // 注意：shared.json 里的 token 字段被有意忽略。
-        // 令牌只保存在各台电脑的浏览器里（管理员登录后点左上角输入一次），
-        // 这样仓库里就没有任何可被公开读取的凭证。
+        // 令牌写在这里，所有人打开网页即可读写，无需各自输入
+        if(cfg.token) cfgToken = cleanToken(cfg.token);
       }
     }
   }catch(e){ /* no shared.json: fall back to the URL below */ }
@@ -2988,11 +2991,13 @@ async function initShared(){
     }
   }
 
-  // 令牌只来自本机浏览器（每台需要写数据的电脑输入一次）
+  // 令牌优先级：本机浏览器保存的 > shared.json 里的团队令牌
   try{
     const saved = localStorage.getItem(TOKEN_KEY);
     if(saved) SHARED.token = cleanToken(saved);
   }catch(e){}
+  if(!SHARED.token && cfgToken) SHARED.token = cfgToken;
+  SHARED.tokenFromConfig = !SHARED.token ? false : (SHARED.token === cfgToken);
 
   SHARED.readyRead = !!(SHARED.owner && SHARED.repo);
   SHARED.ready = !!(SHARED.owner && SHARED.repo && SHARED.token);
@@ -3059,6 +3064,7 @@ async function setToken(raw){
 /** Forget the token on this machine (reading keeps working). */
 function clearToken(){
   SHARED.token = '';
+  SHARED.tokenFromConfig = false;
   SHARED.ready = false;
   SHARED.sha = null;
   try{ localStorage.removeItem(TOKEN_KEY); }catch(e){}
@@ -3274,8 +3280,7 @@ async function pushShared(){
 /* ---------- connection diagnostics (never prints the whole token) ---------- */
 async function diagnoseShared(){
   const out = [];
-  out.push('配置文件 shared.json：' +
-    ((SHARED.owner && SHARED.repo) ? '已识别仓库' : '未找到 / 未配置'));
+  out.push('配置：' + ((SHARED.owner && SHARED.repo) ? '已识别 shared.json' : '未找到 shared.json'));
   if(!SHARED.owner || !SHARED.repo){
     out.push('请确认仓库根目录有 shared.json，内容为 {"owner":"…","repo":"…"}');
     return out.join('\n');
@@ -3284,30 +3289,40 @@ async function diagnoseShared(){
 
   const t = SHARED.token || '';
   if(!t){
-    out.push('本机令牌：未输入（查看数据不需要令牌；修改数据时点左上角提示输入一次）');
+    out.push('本机令牌：未输入');
+    out.push('（查看数据不需要令牌；修改数据时才需要输入一次）');
   }else{
-    const looksOk = /^github_pat_[A-Za-z0-9_]+$/.test(t);
-    out.push('本机令牌：长度 ' + t.length + '，首 ' + t.slice(0, 14) + '…，尾 …' + t.slice(-4));
-    out.push('令牌字符集：' + (looksOk ? '正常' : '异常（含空格/换行/中文等）'));
+    const isFine = /^github_pat_[A-Za-z0-9_]{20,}$/.test(t);
+    const isClassic = /^ghp_[A-Za-z0-9]{20,}$/.test(t);
+    out.push('令牌长度：' + t.length + ' 字符');
+    out.push('令牌开头：' + t.slice(0, 12) + '…   结尾：…' + t.slice(-4));
+    if(!isFine && !isClassic){
+      out.push('⚠ 令牌格式不正常（应以 github_pat_ 开头）');
+      if(t.length < 60) out.push('⚠ 长度偏短，可能复制时被截断了，请重新完整复制');
+      if(/\s/.test(t)) out.push('⚠ 含空白字符');
+      if(/[^\x00-\x7F]/.test(t)) out.push('⚠ 含中文或全角字符');
+    }
     try{
       const r = await fetchT('https://api.github.com/user', { headers: authHeaders() }, 8000);
       if(r.ok){
         const u = await r.json();
-        out.push('令牌身份：' + (u.login || '未知') + '（GitHub 认可这个令牌）');
+        out.push('✓ 令牌有效，属于账号：' + (u.login || '未知'));
+      }else if(r.status === 401){
+        out.push('✗ 令牌无效（401 Bad credentials）');
+        out.push('  → 令牌可能已被删除 / 已过期 / 复制不完整');
+        out.push('  → 请到 GitHub 重新生成一个新令牌');
       }else{
-        out.push('令牌身份：被拒绝，HTTP ' + r.status +
-          (r.status === 401 ? '（令牌无效或已过期，请重新生成）' : ''));
+        out.push('? 令牌检查返回 HTTP ' + r.status);
       }
     }catch(e){
-      out.push('令牌身份：网络请求失败 ' + (e.message || e));
+      out.push('? 无法访问 GitHub（' + (e.message || e) + '）');
+      out.push('  → 这台电脑可能无法访问 api.github.com');
     }
   }
 
-  // reading needs no token at all
   try{
     const r = await fetchT(rawDataUrl() + '?ts=' + Date.now(), { cache: 'no-store' }, 8000);
-    out.push('查看数据文件（无需令牌）：HTTP ' + r.status +
-      (r.status === 404 ? '（文件还不存在，正常）' : ''));
+    out.push('查看数据文件：HTTP ' + r.status + (r.status === 404 ? '（还不存在，正常）' : ''));
   }catch(e){
     out.push('查看数据文件：失败 ' + (e.message || e));
   }
@@ -3316,14 +3331,24 @@ async function diagnoseShared(){
     try{
       const q = SHARED.branch ? ('?ref=' + encodeURIComponent(SHARED.branch)) : '';
       const r = await fetchT(apiUrl() + q, { headers: authHeaders(), cache: 'no-store' }, 10000);
-      out.push('写入权限检查：HTTP ' + r.status);
       if(r.ok){
         const j = await r.json();
         SHARED.sha = j.sha;
-        out.push('文件版本：' + j.sha.slice(0, 8));
+        out.push('✓ 可以写入该仓库（文件版本 ' + String(j.sha).slice(0, 8) + '）');
+      }else if(r.status === 401){
+        out.push('✗ 无法写入：令牌无效（401）');
+      }else if(r.status === 403){
+        out.push('✗ 无法写入：令牌没有这个仓库的权限（403）');
+        out.push('  → 生成令牌时要勾选该仓库 + Contents: Read and write');
+      }else if(r.status === 404){
+        out.push('✗ 找不到仓库或文件（404）');
+        out.push('  → 确认仓库 "' + SHARED.owner + '/' + SHARED.repo + '" 名称正确');
+        out.push('  → 并确认令牌的 Repository access 包含这个仓库');
+      }else{
+        out.push('? 写入检查返回 HTTP ' + r.status);
       }
     }catch(e){
-      out.push('写入权限检查：失败 ' + (e.message || e));
+      out.push('写入检查失败：' + (e.message || e));
     }
   }
   return out.join('\n');
@@ -3710,7 +3735,7 @@ async function boot(){
   const ready = initShared().catch(() => false);
 
   await ready;
-  // an admin who has not entered a token on this machine gets the prompt once
+  // 只有"配置里也没有令牌"时才提示管理员输入；正常情况直接用 shared.json 里的
   if(!SHARED.token && canWrite()){
     setSyncBadge('need');
     setTimeout(() => { if(!SHARED.token && canWrite()) openTokenDialog(); }, 400);
